@@ -159,6 +159,22 @@ func transform(ctx serde.RuleContext, resolver *avro.TypeResolver, schema avro.S
 			// A null record has no fields to walk - the one place the reference guards a null.
 			return msg, nil
 		}
+		if recordSchema.FullName() == variantTypeName {
+			// A variant is one value to a rule, not two bytes fields to descend into: it gets
+			// the same tag check as a leaf and is handed over whole, typed as a record.
+			if fieldCtx == nil || (len(ctx.Rule.Tags) > 0 && disjoint(ctx.Rule.Tags, fieldCtx.Tags)) {
+				return msg, nil
+			}
+			newVal, err := fieldTransform.Transform(ctx, *fieldCtx, val.Interface())
+			if err != nil {
+				return nil, err
+			}
+			result := reflect.ValueOf(newVal)
+			if !result.IsValid() {
+				return msg, nil
+			}
+			return &result, nil
+		}
 		if val.Kind() == reflect.Struct {
 			fieldByNames := fieldByNames(val)
 			for _, avroField := range recordSchema.Fields() {
@@ -245,6 +261,10 @@ func transform(ctx serde.RuleContext, resolver *avro.TypeResolver, schema avro.S
 		return msg, nil
 	}
 }
+
+// variantTypeName names the record a variant is. It is recognized by name, as the CEL rules
+// and avrov2 do (avrov2's Avro library does not keep a record's logicalType).
+const variantTypeName = "confluent.type.Variant"
 
 // avroSlot is this package's serde.AvroFieldSlot: the declared schema of the slot being walked,
 // behind an interface a rule executor can use without naming an Avro library. avrov2 and avrov3

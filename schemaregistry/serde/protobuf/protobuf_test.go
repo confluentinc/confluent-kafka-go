@@ -17,6 +17,7 @@
 package protobuf
 
 import (
+	"bytes"
 	"errors"
 	"strings"
 	"testing"
@@ -30,7 +31,9 @@ import (
 	_ "github.com/confluentinc/confluent-kafka-go/v2/schemaregistry/rules/jsonata"
 
 	"github.com/confluentinc/confluent-kafka-go/v2/schemaregistry"
+	typepb "github.com/confluentinc/confluent-kafka-go/v2/schemaregistry/confluent/type"
 	"github.com/confluentinc/confluent-kafka-go/v2/schemaregistry/serde"
+	"github.com/confluentinc/confluent-kafka-go/v2/schemaregistry/serde/variant"
 	"github.com/confluentinc/confluent-kafka-go/v2/schemaregistry/test"
 	"google.golang.org/protobuf/proto"
 )
@@ -1676,5 +1679,106 @@ func TestProtobufSerdeWithMissingMessageIndexes(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "message indexes are absent or malformed") {
 		t.Fatalf("expected error to contain 'message indexes are absent or malformed', got: %v", err)
+	}
+}
+
+const valueTypesSchema = `
+syntax = "proto3";
+
+package test;
+option go_package="../test";
+
+import "confluent/meta.proto";
+import "confluent/type/decimal.proto";
+import "confluent/type/variant.proto";
+import "google/protobuf/timestamp.proto";
+
+message ValueTypes {
+  confluent.type.Decimal amount = 1 [(confluent.field_meta) = { tags: "AMOUNT" }];
+  google.protobuf.Timestamp ts = 2 [(confluent.field_meta) = { tags: "TS" }];
+  confluent.type.Variant data = 3 [(confluent.field_meta) = { tags: "DATA" }];
+  string label = 4 [(confluent.field_meta) = { tags: "LABEL" }];
+  int32 count = 5;
+}
+`
+
+func TestProtobufSerdeEncryptionVariant(t *testing.T) {
+	serde.MaybeFail = serde.InitFailFunc(t)
+	var err error
+
+	conf := schemaregistry.NewConfig("mock://")
+
+	client, err := schemaregistry.NewClient(conf)
+	serde.MaybeFail("Schema Registry configuration", err)
+
+	serConfig := NewSerializerConfig()
+	serConfig.AutoRegisterSchemas = false
+	serConfig.UseLatestVersion = true
+	serConfig.RuleConfig = map[string]string{
+		"secret": "mysecret",
+	}
+	ser, err := NewSerializer(client, serde.ValueSerde, serConfig)
+	serde.MaybeFail("Serializer configuration", err)
+
+	encRule := schemaregistry.Rule{
+		Name: "test-encrypt",
+		Kind: "TRANSFORM",
+		Mode: "WRITEREAD",
+		Type: "ENCRYPT",
+		Tags: []string{"DATA"},
+		Params: map[string]string{
+			"encrypt.kek.name":   "kek1",
+			"encrypt.kms.type":   "local-kms",
+			"encrypt.kms.key.id": "mykey",
+		},
+		OnFailure: "ERROR,NONE",
+	}
+	ruleSet := schemaregistry.RuleSet{
+		DomainRules: []schemaregistry.Rule{encRule},
+	}
+
+	info := schemaregistry.SchemaInfo{
+		Schema:     valueTypesSchema,
+		SchemaType: "PROTOBUF",
+		RuleSet:    &ruleSet,
+	}
+
+	id, err := client.Register("topic1-value", info, false)
+	serde.MaybeFail("Schema registration", err)
+	if id <= 0 {
+		t.Errorf("Expected valid schema id, found %d", id)
+	}
+
+	v, err := variant.ParseJSON(`{"ssn": "123-45-6789"}`)
+	serde.MaybeFail("variant", err)
+	obj := test.ValueTypes{
+		Data:  &typepb.Variant{Metadata: v.MetadataBytes(), Value: v.ValueBytes()},
+		Label: "hi",
+	}
+
+	payload, err := ser.Serialize("topic1", &obj)
+	serde.MaybeFail("serialization", err)
+	// The metadata holds the key "ssn" and the value the string, so both must be encrypted.
+	for _, plaintext := range []string{"ssn", "123-45-6789"} {
+		if bytes.Contains(payload, []byte(plaintext)) {
+			t.Errorf("variant written in plaintext: found %q", plaintext)
+		}
+	}
+
+	deserConfig := NewDeserializerConfig()
+	deserConfig.RuleConfig = map[string]string{
+		"secret": "mysecret",
+	}
+	deser, err := NewDeserializer(client, serde.ValueSerde, deserConfig)
+	serde.MaybeFail("Deserializer configuration", err)
+	deser.Client = ser.Client
+
+	err = deser.ProtoRegistry.RegisterMessage(obj.ProtoReflect().Type())
+	serde.MaybeFail("register message", err)
+
+	newobj, err := deser.Deserialize("topic1", payload)
+	serde.MaybeFail("deserialization", err)
+	if !proto.Equal(newobj.(*test.ValueTypes), &obj) {
+		t.Errorf("round trip: got %v, want %v", newobj, &obj)
 	}
 }

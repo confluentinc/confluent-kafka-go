@@ -490,6 +490,8 @@ const (
 	TypeBoolean = 13
 	// TypeNull represents a null
 	TypeNull = 14
+	// TypeAny represents a value of any type (a variant), such as a JSON Schema {}
+	TypeAny = 15
 )
 
 // IsPrimitive returns true if the field is a primitive
@@ -501,7 +503,12 @@ func (f *FieldContext) IsPrimitive() bool {
 
 // TypeName returns the type name
 func (f *FieldContext) TypeName() string {
-	switch f.Type {
+	return FieldTypeName(f.Type)
+}
+
+// FieldTypeName returns the name of a field type
+func FieldTypeName(t FieldType) string {
+	switch t {
 	case TypeRecord:
 		return "RECORD"
 	case TypeEnum:
@@ -530,6 +537,8 @@ func (f *FieldContext) TypeName() string {
 		return "BOOLEAN"
 	case TypeNull:
 		return "NULL"
+	case TypeAny:
+		return "ANY"
 	}
 	return ""
 }
