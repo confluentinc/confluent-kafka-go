@@ -2828,24 +2828,12 @@ func TestJSONSchemaSerdeEncryptionNullableVariant(t *testing.T) {
 	}
 }
 
-// An object's tag does not reach its properties in this client, so the {} property is left
-// as is, like its string sibling (the JVM client rejects it).
-func TestJSONSchemaSerdeEncryptionVariantInTaggedObjectLeftAlone(t *testing.T) {
-	schema := variantSchema(`{"type": "object", "confluent:tags": ["PII"], "properties": ` +
-		`{"name": {"type": "string"}, "extra": {}}}`)
-	message := `{"id": "1", "profile": {"name": "bob", "extra": {"ssn": "123-45-6789"}}}`
-	payload, deser, err := encryptJSON(t, schema, "PII", message)
-	serde.MaybeFail("serialization", err)
-	for _, plaintext := range []string{"bob", "123-45-6789"} {
-		if !strings.Contains(string(payload), plaintext) {
-			t.Errorf("expected %q to be left as is", plaintext)
-		}
-	}
-	var expected map[string]interface{}
-	serde.MaybeFail("message", json.Unmarshal([]byte(message), &expected))
-	var newobj map[string]interface{}
-	err = deser.DeserializeInto("topic1", payload, &newobj)
-	serde.MaybeFail("deserialization", err, serde.Expect(newobj, expected))
+// A {} property whose own tags miss the rule takes the enclosing object's tags.
+func TestJSONSchemaSerdeEncryptionVariantInTaggedObject(t *testing.T) {
+	assertVariantEncryptionRejected(t,
+		`{"type": "object", "confluent:tags": ["PII"], "properties": `+
+			`{"name": {"type": "string"}, "extra": {}}}`,
+		`{"name": "bob", "extra": {"ssn": "123-45-6789"}}`)
 }
 
 func TestJSONSchemaSerdeEncryptionVariantInTaggedArray(t *testing.T) {

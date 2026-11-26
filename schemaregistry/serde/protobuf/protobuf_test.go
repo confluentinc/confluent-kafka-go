@@ -36,6 +36,8 @@ import (
 	"github.com/confluentinc/confluent-kafka-go/v2/schemaregistry/serde/variant"
 	"github.com/confluentinc/confluent-kafka-go/v2/schemaregistry/test"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/reflect/protoreflect"
+	"google.golang.org/protobuf/types/dynamicpb"
 )
 
 const (
@@ -1780,5 +1782,94 @@ func TestProtobufSerdeEncryptionVariant(t *testing.T) {
 	serde.MaybeFail("deserialization", err)
 	if !proto.Equal(newobj.(*test.ValueTypes), &obj) {
 		t.Errorf("round trip: got %v, want %v", newobj, &obj)
+	}
+}
+
+// An untagged rule walks into the variant and encrypts its metadata and value as bytes.
+func TestProtobufSerdeEncryptionVariantUntaggedRule(t *testing.T) {
+	serde.MaybeFail = serde.InitFailFunc(t)
+	var err error
+
+	docSchema := `syntax = "proto3";
+package test;
+import "confluent/type/variant.proto";
+message Doc {
+  confluent.type.Variant payload = 1;
+}
+`
+	conf := schemaregistry.NewConfig("mock://")
+
+	client, err := schemaregistry.NewClient(conf)
+	serde.MaybeFail("Schema Registry configuration", err)
+
+	serConfig := NewSerializerConfig()
+	serConfig.AutoRegisterSchemas = false
+	serConfig.UseLatestVersion = true
+	serConfig.RuleConfig = map[string]string{
+		"secret": "mysecret",
+	}
+	ser, err := NewSerializer(client, serde.ValueSerde, serConfig)
+	serde.MaybeFail("Serializer configuration", err)
+
+	encRule := schemaregistry.Rule{
+		Name: "test-encrypt",
+		Kind: "TRANSFORM",
+		Mode: "WRITEREAD",
+		Type: "ENCRYPT",
+		Params: map[string]string{
+			"encrypt.kek.name":   "kek1",
+			"encrypt.kms.type":   "local-kms",
+			"encrypt.kms.key.id": "mykey",
+		},
+		OnFailure: "ERROR,NONE",
+	}
+	ruleSet := schemaregistry.RuleSet{
+		DomainRules: []schemaregistry.Rule{encRule},
+	}
+
+	info := schemaregistry.SchemaInfo{
+		Schema:     docSchema,
+		SchemaType: "PROTOBUF",
+		RuleSet:    &ruleSet,
+	}
+
+	id, err := client.Register("topic1-value", info, false)
+	serde.MaybeFail("Schema registration", err)
+	if id <= 0 {
+		t.Errorf("Expected valid schema id, found %d", id)
+	}
+
+	v, err := variant.ParseJSON(`{"ssn": "123-45-6789"}`)
+	serde.MaybeFail("variant", err)
+	docDesc := parseMessageDescriptor(t, docSchema, "test.Doc")
+	payloadFd := docDesc.Fields().ByName("payload")
+	variantDesc := payloadFd.Message()
+	variantMsg := dynamicpb.NewMessage(variantDesc)
+	variantMsg.Set(variantDesc.Fields().ByName("metadata"), protoreflect.ValueOfBytes(v.MetadataBytes()))
+	variantMsg.Set(variantDesc.Fields().ByName("value"), protoreflect.ValueOfBytes(v.ValueBytes()))
+	obj := dynamicpb.NewMessage(docDesc)
+	obj.Set(payloadFd, protoreflect.ValueOfMessage(variantMsg))
+
+	payload, err := ser.Serialize("topic1", obj)
+	serde.MaybeFail("serialization", err)
+	for _, plaintext := range []string{"ssn", "123-45-6789"} {
+		if bytes.Contains(payload, []byte(plaintext)) {
+			t.Errorf("variant written in plaintext: found %q", plaintext)
+		}
+	}
+
+	deserConfig := NewDeserializerConfig()
+	deserConfig.RuleConfig = map[string]string{
+		"secret": "mysecret",
+	}
+	deser, err := NewDeserializer(client, serde.ValueSerde, deserConfig)
+	serde.MaybeFail("Deserializer configuration", err)
+	deser.Client = ser.Client
+
+	newobj := dynamicpb.NewMessage(docDesc)
+	err = deser.DeserializeInto("topic1", payload, newobj)
+	serde.MaybeFail("deserialization", err)
+	if !proto.Equal(newobj, obj) {
+		t.Errorf("round trip: got %v, want %v", newobj, obj)
 	}
 }

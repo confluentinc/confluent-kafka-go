@@ -166,7 +166,7 @@ func transformFieldValue(ctx serde.RuleContext, fd protoreflect.FieldDescriptor,
 // transformMessage descends into a nested message with the given descriptor.
 func transformMessage(ctx serde.RuleContext, desc protoreflect.MessageDescriptor,
 	value protoreflect.Value, fieldTransform serde.FieldTransform) (protoreflect.Value, error) {
-	if string(desc.FullName()) == variantTypeName {
+	if string(desc.FullName()) == variantTypeName && isTaggedForRule(ctx) {
 		return transformVariant(ctx, value, fieldTransform)
 	}
 	transformed, err := transform(ctx, desc, value.Message().Interface(), fieldTransform)
@@ -182,19 +182,18 @@ func transformMessage(ctx serde.RuleContext, desc protoreflect.MessageDescriptor
 
 const variantTypeName = "confluent.type.Variant"
 
-// transformVariant hands a variant to the field transform as one record value, after the same
-// tag check as a leaf, rather than descending into its metadata and value. A rule that skips
-// records, as CEL_FIELD does, leaves it alone.
+// isTaggedForRule reports whether the rule has tags and the current field carries one.
+func isTaggedForRule(ctx serde.RuleContext) bool {
+	fieldCtx := ctx.CurrentField()
+	return fieldCtx != nil && len(ctx.Rule.Tags) > 0 && !disjoint(ctx.Rule.Tags, fieldCtx.Tags)
+}
+
+// transformVariant hands a variant whose tags match the rule to the field transform as one
+// record value. An untagged rule walks into its metadata and value instead, as the JVM client
+// does. A rule that skips records, as CEL_FIELD does, leaves a handed-over variant alone.
 func transformVariant(ctx serde.RuleContext, value protoreflect.Value,
 	fieldTransform serde.FieldTransform) (protoreflect.Value, error) {
 	fieldCtx := ctx.CurrentField()
-	if fieldCtx == nil {
-		return value, nil
-	}
-	ruleTags := ctx.Rule.Tags
-	if len(ruleTags) != 0 && disjoint(ruleTags, fieldCtx.Tags) {
-		return value, nil
-	}
 	// A map field's context is typed as the map; the value handed over is the record.
 	recordCtx := *fieldCtx
 	recordCtx.Type = serde.TypeRecord

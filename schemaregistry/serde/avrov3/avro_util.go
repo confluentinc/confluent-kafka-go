@@ -159,12 +159,10 @@ func transform(ctx serde.RuleContext, resolver *avro.TypeResolver, schema avro.S
 			// A null record has no fields to walk - the one place the reference guards a null.
 			return msg, nil
 		}
-		if recordSchema.FullName() == variantTypeName {
-			// A variant is one value to a rule, not two bytes fields to descend into: it gets
-			// the same tag check as a leaf and is handed over whole, typed as a record.
-			if fieldCtx == nil || (len(ctx.Rule.Tags) > 0 && disjoint(ctx.Rule.Tags, fieldCtx.Tags)) {
-				return msg, nil
-			}
+		// A variant whose tags match the rule is one value to it, handed over whole and typed
+		// as a record. An untagged rule walks into its metadata and value, as the JVM client does.
+		if recordSchema.FullName() == variantTypeName && fieldCtx != nil &&
+			len(ctx.Rule.Tags) > 0 && !disjoint(ctx.Rule.Tags, fieldCtx.Tags) {
 			newVal, err := fieldTransform.Transform(ctx, *fieldCtx, val.Interface())
 			if err != nil {
 				return nil, err

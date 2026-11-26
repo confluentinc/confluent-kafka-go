@@ -3687,10 +3687,11 @@ const (
 `
 )
 
-// variantEncryptionRoundTrip serializes obj under a PII ENCRYPT rule, checks that neither the
-// variant's metadata (which holds the key "ssn") nor its value is written in plaintext, and
-// returns the deserialized message.
-func variantEncryptionRoundTrip(t *testing.T, schema string, obj map[string]interface{}) map[string]interface{} {
+// variantEncryptionRoundTrip serializes obj under an ENCRYPT rule with the given tags, checks
+// that neither the variant's metadata (holding the key "ssn") nor its value is written in
+// plaintext, and returns the deserialized message.
+func variantEncryptionRoundTrip(t *testing.T, schema string, tags []string,
+	obj map[string]interface{}) map[string]interface{} {
 	serde.MaybeFail = serde.InitFailFunc(t)
 	var err error
 
@@ -3713,7 +3714,7 @@ func variantEncryptionRoundTrip(t *testing.T, schema string, obj map[string]inte
 		Kind: "TRANSFORM",
 		Mode: "WRITEREAD",
 		Type: "ENCRYPT",
-		Tags: []string{"PII"},
+		Tags: tags,
 		Params: map[string]string{
 			"encrypt.kek.name":   "kek1",
 			"encrypt.kms.type":   "local-kms",
@@ -3772,8 +3773,16 @@ func ssnVariant(t *testing.T) map[string]interface{} {
 
 func TestAvroSerdeEncryptionVariant(t *testing.T) {
 	obj := map[string]interface{}{"payload": ssnVariant(t)}
-	newobj := variantEncryptionRoundTrip(t, variantFieldSchema, obj)
+	newobj := variantEncryptionRoundTrip(t, variantFieldSchema, []string{"PII"}, obj)
 	// Serialize encrypts obj in place, so compare with a fresh copy
+	expected := map[string]interface{}{"payload": ssnVariant(t)}
+	serde.MaybeFail("round trip", nil, serde.Expect(newobj, expected))
+}
+
+// An untagged rule walks into the variant and encrypts its metadata and value as bytes.
+func TestAvroSerdeEncryptionVariantUntaggedRule(t *testing.T) {
+	obj := map[string]interface{}{"payload": ssnVariant(t)}
+	newobj := variantEncryptionRoundTrip(t, variantFieldSchema, nil, obj)
 	expected := map[string]interface{}{"payload": ssnVariant(t)}
 	serde.MaybeFail("round trip", nil, serde.Expect(newobj, expected))
 }
@@ -3782,7 +3791,7 @@ func TestAvroSerdeEncryptionVariantInUnion(t *testing.T) {
 	obj := map[string]interface{}{
 		"payload": map[string]interface{}{"confluent.type.Variant": ssnVariant(t)},
 	}
-	newobj := variantEncryptionRoundTrip(t, variantInUnionSchema, obj)
+	newobj := variantEncryptionRoundTrip(t, variantInUnionSchema, []string{"PII"}, obj)
 	expected := map[string]interface{}{
 		"payload": map[string]interface{}{"confluent.type.Variant": ssnVariant(t)},
 	}
