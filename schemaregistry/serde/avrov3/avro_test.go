@@ -3797,3 +3797,78 @@ func TestAvroSerdeEncryptionVariantInUnion(t *testing.T) {
 	}
 	serde.MaybeFail("round trip", nil, serde.Expect(newobj, expected))
 }
+
+const (
+	variantArraySchema = `
+{
+  "namespace": "example.avro",
+  "type": "record",
+  "name": "User",
+  "fields": [
+    {
+      "name": "payload",
+      "confluent:tags": ["PII"],
+      "type": {
+        "type": "array",
+        "items": {
+          "type": "record",
+          "name": "confluent.type.Variant",
+          "logicalType": "variant",
+          "fields": [
+            {"name": "metadata", "type": "bytes"},
+            {"name": "value", "type": "bytes"}
+          ]
+        }
+      }
+    }
+  ]
+}
+`
+	variantMapSchema = `
+{
+  "namespace": "example.avro",
+  "type": "record",
+  "name": "User",
+  "fields": [
+    {
+      "name": "payload",
+      "confluent:tags": ["PII"],
+      "type": {
+        "type": "map",
+        "values": {
+          "type": "record",
+          "name": "confluent.type.Variant",
+          "logicalType": "variant",
+          "fields": [
+            {"name": "metadata", "type": "bytes"},
+            {"name": "value", "type": "bytes"}
+          ]
+        }
+      }
+    }
+  ]
+}
+`
+)
+
+func TestAvroSerdeEncryptionVariantArray(t *testing.T) {
+	obj := map[string]interface{}{
+		"payload": []interface{}{ssnVariant(t), ssnVariant(t)},
+	}
+	newobj := variantEncryptionRoundTrip(t, variantArraySchema, []string{"PII"}, obj)
+	expected := map[string]interface{}{
+		"payload": []interface{}{ssnVariant(t), ssnVariant(t)},
+	}
+	serde.MaybeFail("round trip", nil, serde.Expect(newobj, expected))
+}
+
+func TestAvroSerdeEncryptionVariantMap(t *testing.T) {
+	obj := map[string]interface{}{
+		"payload": map[string]interface{}{"a": ssnVariant(t), "b": ssnVariant(t)},
+	}
+	newobj := variantEncryptionRoundTrip(t, variantMapSchema, []string{"PII"}, obj)
+	expected := map[string]interface{}{
+		"payload": map[string]interface{}{"a": ssnVariant(t), "b": ssnVariant(t)},
+	}
+	serde.MaybeFail("round trip", nil, serde.Expect(newobj, expected))
+}
