@@ -3692,6 +3692,14 @@ const (
 // plaintext, and returns the deserialized message.
 func variantEncryptionRoundTrip(t *testing.T, schema string, tags []string,
 	obj map[string]interface{}) map[string]interface{} {
+	var newobj map[string]interface{}
+	encryptVariantInto(t, schema, tags, &obj, &newobj)
+	return newobj
+}
+
+// encryptVariantInto is variantEncryptionRoundTrip for any msg, deserializing into into.
+func encryptVariantInto(t *testing.T, schema string, tags []string, msg interface{},
+	into interface{}) {
 	serde.MaybeFail = serde.InitFailFunc(t)
 	var err error
 
@@ -3738,7 +3746,7 @@ func variantEncryptionRoundTrip(t *testing.T, schema string, tags []string,
 		t.Errorf("Expected valid schema id, found %d", id)
 	}
 
-	payload, err := ser.Serialize("topic1", &obj)
+	payload, err := ser.Serialize("topic1", msg)
 	serde.MaybeFail("serialization", err)
 	for _, plaintext := range []string{"ssn", "123-45-6789"} {
 		if bytes.Contains(payload, []byte(plaintext)) {
@@ -3754,10 +3762,8 @@ func variantEncryptionRoundTrip(t *testing.T, schema string, tags []string,
 	serde.MaybeFail("Deserializer configuration", err)
 	deser.Client = ser.Client
 
-	var newobj map[string]interface{}
-	err = deser.DeserializeInto("topic1", payload, &newobj)
+	err = deser.DeserializeInto("topic1", payload, into)
 	serde.MaybeFail("deserialization into", err)
-	return newobj
 }
 
 func ssnVariant(t *testing.T) map[string]interface{} {
@@ -3869,6 +3875,91 @@ func TestAvroSerdeEncryptionVariantMap(t *testing.T) {
 	newobj := variantEncryptionRoundTrip(t, variantMapSchema, []string{"PII"}, obj)
 	expected := map[string]interface{}{
 		"payload": map[string]interface{}{"a": ssnVariant(t), "b": ssnVariant(t)},
+	}
+	serde.MaybeFail("round trip", nil, serde.Expect(newobj, expected))
+}
+
+type avroVariant struct {
+	Metadata []byte `avro:"metadata"`
+	Value    []byte `avro:"value"`
+}
+
+type variantUser struct {
+	Payload avroVariant `avro:"payload"`
+}
+
+type variantContainers struct {
+	Items  []avroVariant          `avro:"items"`
+	ByName map[string]avroVariant `avro:"byName"`
+}
+
+const variantContainersSchema = `
+{
+  "namespace": "example.avro",
+  "type": "record",
+  "name": "Containers",
+  "fields": [
+    {
+      "name": "items",
+      "confluent:tags": ["PII"],
+      "type": {
+        "type": "array",
+        "items": {
+          "type": "record",
+          "name": "confluent.type.Variant",
+          "logicalType": "variant",
+          "fields": [
+            {"name": "metadata", "type": "bytes"},
+            {"name": "value", "type": "bytes"}
+          ]
+        }
+      }
+    },
+    {
+      "name": "byName",
+      "confluent:tags": ["PII"],
+      "type": {"type": "map", "values": "confluent.type.Variant"}
+    }
+  ]
+}
+`
+
+func ssnStructVariant(t *testing.T) avroVariant {
+	v := ssnVariant(t)
+	return avroVariant{Metadata: v["metadata"].([]byte), Value: v["value"].([]byte)}
+}
+
+// The caller's struct field is replaced by the encrypted variant, as other encrypted fields
+// are, but the variant's original bytes are not overwritten.
+func TestAvroSerdeEncryptionVariantStruct(t *testing.T) {
+	original := ssnStructVariant(t)
+	obj := variantUser{Payload: original}
+	var newobj variantUser
+	encryptVariantInto(t, variantFieldSchema, []string{"PII"}, &obj, &newobj)
+	serde.MaybeFail("round trip", nil, serde.Expect(newobj, variantUser{Payload: ssnStructVariant(t)}))
+	serde.MaybeFail("original bytes", nil, serde.Expect(original, ssnStructVariant(t)))
+	if reflect.DeepEqual(obj.Payload, original) {
+		t.Errorf("expected the caller's field to hold the encrypted variant")
+	}
+}
+
+func TestAvroSerdeEncryptionVariantStructContainers(t *testing.T) {
+	obj := variantContainers{
+		Items:  []avroVariant{ssnStructVariant(t), ssnStructVariant(t)},
+		ByName: map[string]avroVariant{"a": ssnStructVariant(t)},
+	}
+	item, value := obj.Items[0], obj.ByName["a"]
+	var newobj variantContainers
+	encryptVariantInto(t, variantContainersSchema, []string{"PII"}, &obj, &newobj)
+	// The caller's slice element and map value are replaced in place; their bytes are not.
+	serde.MaybeFail("original bytes", nil, serde.Expect(item, ssnStructVariant(t)),
+		serde.Expect(value, ssnStructVariant(t)))
+	if reflect.DeepEqual(obj.Items[0], item) || reflect.DeepEqual(obj.ByName["a"], value) {
+		t.Errorf("expected the caller's containers to hold the encrypted variants")
+	}
+	expected := variantContainers{
+		Items:  []avroVariant{ssnStructVariant(t), ssnStructVariant(t)},
+		ByName: map[string]avroVariant{"a": ssnStructVariant(t)},
 	}
 	serde.MaybeFail("round trip", nil, serde.Expect(newobj, expected))
 }

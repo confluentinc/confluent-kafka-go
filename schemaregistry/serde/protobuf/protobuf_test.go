@@ -1787,9 +1787,6 @@ func TestProtobufSerdeEncryptionVariant(t *testing.T) {
 
 // An untagged rule walks into the variant and encrypts its metadata and value as bytes.
 func TestProtobufSerdeEncryptionVariantUntaggedRule(t *testing.T) {
-	serde.MaybeFail = serde.InitFailFunc(t)
-	var err error
-
 	docSchema := `syntax = "proto3";
 package test;
 import "confluent/type/variant.proto";
@@ -1797,6 +1794,64 @@ message Doc {
   confluent.type.Variant payload = 1;
 }
 `
+	docDesc := parseMessageDescriptor(t, docSchema, "test.Doc")
+	payloadFd := docDesc.Fields().ByName("payload")
+	obj := dynamicpb.NewMessage(docDesc)
+	obj.Set(payloadFd, protoreflect.ValueOfMessage(ssnDynamicVariant(t, payloadFd.Message())))
+	dynamicVariantEncryptionRoundTrip(t, docSchema, nil, obj)
+}
+
+const variantContainersSchema = `syntax = "proto3";
+package test;
+import "confluent/meta.proto";
+import "confluent/type/variant.proto";
+message Docs {
+  repeated confluent.type.Variant items = 1 [(confluent.field_meta) = { tags: "PII" }];
+  map<string, confluent.type.Variant> by_name = 2 [(confluent.field_meta) = { tags: "PII" }];
+}
+`
+
+func variantContainers(t *testing.T) *dynamicpb.Message {
+	desc := parseMessageDescriptor(t, variantContainersSchema, "test.Docs")
+	itemsFd, byNameFd := desc.Fields().ByName("items"), desc.Fields().ByName("by_name")
+	obj := dynamicpb.NewMessage(desc)
+	items := obj.Mutable(itemsFd).List()
+	items.Append(protoreflect.ValueOfMessage(ssnDynamicVariant(t, itemsFd.Message())))
+	items.Append(protoreflect.ValueOfMessage(ssnDynamicVariant(t, itemsFd.Message())))
+	byName := obj.Mutable(byNameFd).Map()
+	byName.Set(protoreflect.ValueOfString("a").MapKey(),
+		protoreflect.ValueOfMessage(ssnDynamicVariant(t, byNameFd.MapValue().Message())))
+	return obj
+}
+
+func TestProtobufSerdeEncryptionVariantContainers(t *testing.T) {
+	dynamicVariantEncryptionRoundTrip(t, variantContainersSchema, []string{"PII"},
+		variantContainers(t))
+}
+
+func TestProtobufSerdeEncryptionVariantContainersUntaggedRule(t *testing.T) {
+	dynamicVariantEncryptionRoundTrip(t, variantContainersSchema, nil, variantContainers(t))
+}
+
+func ssnDynamicVariant(t *testing.T, desc protoreflect.MessageDescriptor) *dynamicpb.Message {
+	v, err := variant.ParseJSON(`{"ssn": "123-45-6789"}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	msg := dynamicpb.NewMessage(desc)
+	msg.Set(desc.Fields().ByName("metadata"), protoreflect.ValueOfBytes(v.MetadataBytes()))
+	msg.Set(desc.Fields().ByName("value"), protoreflect.ValueOfBytes(v.ValueBytes()))
+	return msg
+}
+
+// dynamicVariantEncryptionRoundTrip serializes obj under an ENCRYPT rule with the given tags,
+// checks that no variant's metadata (holding "ssn") or value is in plaintext, and that obj
+// reads back.
+func dynamicVariantEncryptionRoundTrip(t *testing.T, schema string, tags []string,
+	obj *dynamicpb.Message) {
+	serde.MaybeFail = serde.InitFailFunc(t)
+	var err error
+
 	conf := schemaregistry.NewConfig("mock://")
 
 	client, err := schemaregistry.NewClient(conf)
@@ -1816,6 +1871,7 @@ message Doc {
 		Kind: "TRANSFORM",
 		Mode: "WRITEREAD",
 		Type: "ENCRYPT",
+		Tags: tags,
 		Params: map[string]string{
 			"encrypt.kek.name":   "kek1",
 			"encrypt.kms.type":   "local-kms",
@@ -1828,7 +1884,7 @@ message Doc {
 	}
 
 	info := schemaregistry.SchemaInfo{
-		Schema:     docSchema,
+		Schema:     schema,
 		SchemaType: "PROTOBUF",
 		RuleSet:    &ruleSet,
 	}
@@ -1838,17 +1894,6 @@ message Doc {
 	if id <= 0 {
 		t.Errorf("Expected valid schema id, found %d", id)
 	}
-
-	v, err := variant.ParseJSON(`{"ssn": "123-45-6789"}`)
-	serde.MaybeFail("variant", err)
-	docDesc := parseMessageDescriptor(t, docSchema, "test.Doc")
-	payloadFd := docDesc.Fields().ByName("payload")
-	variantDesc := payloadFd.Message()
-	variantMsg := dynamicpb.NewMessage(variantDesc)
-	variantMsg.Set(variantDesc.Fields().ByName("metadata"), protoreflect.ValueOfBytes(v.MetadataBytes()))
-	variantMsg.Set(variantDesc.Fields().ByName("value"), protoreflect.ValueOfBytes(v.ValueBytes()))
-	obj := dynamicpb.NewMessage(docDesc)
-	obj.Set(payloadFd, protoreflect.ValueOfMessage(variantMsg))
 
 	payload, err := ser.Serialize("topic1", obj)
 	serde.MaybeFail("serialization", err)
@@ -1866,7 +1911,7 @@ message Doc {
 	serde.MaybeFail("Deserializer configuration", err)
 	deser.Client = ser.Client
 
-	newobj := dynamicpb.NewMessage(docDesc)
+	newobj := dynamicpb.NewMessage(obj.Descriptor())
 	err = deser.DeserializeInto("topic1", payload, newobj)
 	serde.MaybeFail("deserialization", err)
 	if !proto.Equal(newobj, obj) {
