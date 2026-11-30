@@ -17,6 +17,7 @@
 package avrov3
 
 import (
+	"bytes"
 	"errors"
 	"reflect"
 	"testing"
@@ -36,6 +37,7 @@ import (
 
 	"github.com/confluentinc/confluent-kafka-go/v2/schemaregistry"
 	"github.com/confluentinc/confluent-kafka-go/v2/schemaregistry/serde"
+	"github.com/confluentinc/confluent-kafka-go/v2/schemaregistry/serde/variant"
 )
 
 const (
@@ -3632,4 +3634,241 @@ func TestAvroSerdeWithAssociatedNameStrategyCaching(t *testing.T) {
 	}
 
 	client.DeleteAssociations("lkc-123:topic1", "topic", []string{"value"}, true)
+}
+
+const (
+	variantFieldSchema = `
+{
+  "namespace": "example.avro",
+  "type": "record",
+  "name": "User",
+  "fields": [
+    {
+      "name": "payload",
+      "confluent:tags": ["PII"],
+      "type": {
+        "type": "record",
+        "name": "confluent.type.Variant",
+        "logicalType": "variant",
+        "fields": [
+          {"name": "metadata", "type": "bytes"},
+          {"name": "value", "type": "bytes"}
+        ]
+      }
+    }
+  ]
+}
+`
+	variantInUnionSchema = `
+{
+  "namespace": "example.avro",
+  "type": "record",
+  "name": "User",
+  "fields": [
+    {
+      "name": "payload",
+      "confluent:tags": ["PII"],
+      "type": [
+        "null",
+        "string",
+        {
+          "type": "record",
+          "name": "confluent.type.Variant",
+          "logicalType": "variant",
+          "fields": [
+            {"name": "metadata", "type": "bytes"},
+            {"name": "value", "type": "bytes"}
+          ]
+        }
+      ]
+    }
+  ]
+}
+`
+)
+
+// variantEncryptionRoundTrip serializes obj under an ENCRYPT rule with the given tags, checks
+// that neither the variant's metadata (holding the key "ssn") nor its value is written in
+// plaintext, and returns the deserialized message.
+func variantEncryptionRoundTrip(t *testing.T, schema string, tags []string,
+	obj map[string]interface{}) map[string]interface{} {
+	serde.MaybeFail = serde.InitFailFunc(t)
+	var err error
+
+	conf := schemaregistry.NewConfig("mock://")
+
+	client, err := schemaregistry.NewClient(conf)
+	serde.MaybeFail("Schema Registry configuration", err)
+
+	serConfig := NewSerializerConfig()
+	serConfig.AutoRegisterSchemas = false
+	serConfig.UseLatestVersion = true
+	serConfig.RuleConfig = map[string]string{
+		"secret": "mysecret",
+	}
+	ser, err := NewSerializer(client, serde.ValueSerde, serConfig)
+	serde.MaybeFail("Serializer configuration", err)
+
+	encRule := schemaregistry.Rule{
+		Name: "test-encrypt",
+		Kind: "TRANSFORM",
+		Mode: "WRITEREAD",
+		Type: "ENCRYPT",
+		Tags: tags,
+		Params: map[string]string{
+			"encrypt.kek.name":   "kek1",
+			"encrypt.kms.type":   "local-kms",
+			"encrypt.kms.key.id": "mykey",
+		},
+		OnFailure: "ERROR,NONE",
+	}
+	ruleSet := schemaregistry.RuleSet{
+		DomainRules: []schemaregistry.Rule{encRule},
+	}
+
+	info := schemaregistry.SchemaInfo{
+		Schema:     schema,
+		SchemaType: "AVRO",
+		RuleSet:    &ruleSet,
+	}
+
+	id, err := client.Register("topic1-value", info, false)
+	serde.MaybeFail("Schema registration", err)
+	if id <= 0 {
+		t.Errorf("Expected valid schema id, found %d", id)
+	}
+
+	payload, err := ser.Serialize("topic1", &obj)
+	serde.MaybeFail("serialization", err)
+	for _, plaintext := range []string{"ssn", "123-45-6789"} {
+		if bytes.Contains(payload, []byte(plaintext)) {
+			t.Errorf("variant written in plaintext: found %q", plaintext)
+		}
+	}
+
+	deserConfig := NewDeserializerConfig()
+	deserConfig.RuleConfig = map[string]string{
+		"secret": "mysecret",
+	}
+	deser, err := NewDeserializer(client, serde.ValueSerde, deserConfig)
+	serde.MaybeFail("Deserializer configuration", err)
+	deser.Client = ser.Client
+
+	var newobj map[string]interface{}
+	err = deser.DeserializeInto("topic1", payload, &newobj)
+	serde.MaybeFail("deserialization into", err)
+	return newobj
+}
+
+func ssnVariant(t *testing.T) map[string]interface{} {
+	v, err := variant.ParseJSON(`{"ssn": "123-45-6789"}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return map[string]interface{}{
+		"metadata": v.MetadataBytes(),
+		"value":    v.ValueBytes(),
+	}
+}
+
+func TestAvroSerdeEncryptionVariant(t *testing.T) {
+	obj := map[string]interface{}{"payload": ssnVariant(t)}
+	newobj := variantEncryptionRoundTrip(t, variantFieldSchema, []string{"PII"}, obj)
+	// Serialize encrypts obj in place, so compare with a fresh copy
+	expected := map[string]interface{}{"payload": ssnVariant(t)}
+	serde.MaybeFail("round trip", nil, serde.Expect(newobj, expected))
+}
+
+// An untagged rule walks into the variant and encrypts its metadata and value as bytes.
+func TestAvroSerdeEncryptionVariantUntaggedRule(t *testing.T) {
+	obj := map[string]interface{}{"payload": ssnVariant(t)}
+	newobj := variantEncryptionRoundTrip(t, variantFieldSchema, nil, obj)
+	expected := map[string]interface{}{"payload": ssnVariant(t)}
+	serde.MaybeFail("round trip", nil, serde.Expect(newobj, expected))
+}
+
+func TestAvroSerdeEncryptionVariantInUnion(t *testing.T) {
+	obj := map[string]interface{}{
+		"payload": map[string]interface{}{"confluent.type.Variant": ssnVariant(t)},
+	}
+	newobj := variantEncryptionRoundTrip(t, variantInUnionSchema, []string{"PII"}, obj)
+	expected := map[string]interface{}{
+		"payload": map[string]interface{}{"confluent.type.Variant": ssnVariant(t)},
+	}
+	serde.MaybeFail("round trip", nil, serde.Expect(newobj, expected))
+}
+
+const (
+	variantArraySchema = `
+{
+  "namespace": "example.avro",
+  "type": "record",
+  "name": "User",
+  "fields": [
+    {
+      "name": "payload",
+      "confluent:tags": ["PII"],
+      "type": {
+        "type": "array",
+        "items": {
+          "type": "record",
+          "name": "confluent.type.Variant",
+          "logicalType": "variant",
+          "fields": [
+            {"name": "metadata", "type": "bytes"},
+            {"name": "value", "type": "bytes"}
+          ]
+        }
+      }
+    }
+  ]
+}
+`
+	variantMapSchema = `
+{
+  "namespace": "example.avro",
+  "type": "record",
+  "name": "User",
+  "fields": [
+    {
+      "name": "payload",
+      "confluent:tags": ["PII"],
+      "type": {
+        "type": "map",
+        "values": {
+          "type": "record",
+          "name": "confluent.type.Variant",
+          "logicalType": "variant",
+          "fields": [
+            {"name": "metadata", "type": "bytes"},
+            {"name": "value", "type": "bytes"}
+          ]
+        }
+      }
+    }
+  ]
+}
+`
+)
+
+func TestAvroSerdeEncryptionVariantArray(t *testing.T) {
+	obj := map[string]interface{}{
+		"payload": []interface{}{ssnVariant(t), ssnVariant(t)},
+	}
+	newobj := variantEncryptionRoundTrip(t, variantArraySchema, []string{"PII"}, obj)
+	expected := map[string]interface{}{
+		"payload": []interface{}{ssnVariant(t), ssnVariant(t)},
+	}
+	serde.MaybeFail("round trip", nil, serde.Expect(newobj, expected))
+}
+
+func TestAvroSerdeEncryptionVariantMap(t *testing.T) {
+	obj := map[string]interface{}{
+		"payload": map[string]interface{}{"a": ssnVariant(t), "b": ssnVariant(t)},
+	}
+	newobj := variantEncryptionRoundTrip(t, variantMapSchema, []string{"PII"}, obj)
+	expected := map[string]interface{}{
+		"payload": map[string]interface{}{"a": ssnVariant(t), "b": ssnVariant(t)},
+	}
+	serde.MaybeFail("round trip", nil, serde.Expect(newobj, expected))
 }
