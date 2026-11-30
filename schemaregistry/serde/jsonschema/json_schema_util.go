@@ -48,8 +48,8 @@ func transform(ctx serde.RuleContext, schema *jsonschema2.Schema, path string, m
 	}
 	if len(schema.AllOf) > 0 || len(schema.AnyOf) > 0 || len(schema.OneOf) > 0 {
 		if len(schema.AllOf) > 0 {
-			// An empty conjunct adds no constraint, so it is skipped when another conjunct gives
-			// a concrete type; otherwise it is walked, and the field is treated as a variant.
+			// An untyped conjunct gives no type, so it is skipped when another conjunct gives a
+			// concrete type; otherwise it is walked, and the field is treated as a variant.
 			typed := false
 			for _, subschema := range schema.AllOf {
 				if isConcrete(resolveRefs(subschema)) {
@@ -58,7 +58,7 @@ func transform(ctx serde.RuleContext, schema *jsonschema2.Schema, path string, m
 				}
 			}
 			for _, subschema := range schema.AllOf {
-				if typed && isEmptySchema(resolveRefs(subschema)) {
+				if typed && isUntyped(resolveRefs(subschema)) {
 					continue
 				}
 				result, err := transform(ctx, subschema, path, msg, fieldTransform)
@@ -143,7 +143,7 @@ func transform(ctx serde.RuleContext, schema *jsonschema2.Schema, path string, m
 			return nil, fmt.Errorf("message of kind %s is not a struct or map", val.Kind())
 		}
 		return transformProperties(ctx, schema, path, msg, fieldTransform)
-	// An empty schema lands here too, as TypeAny, so an executor can reject it.
+	// An untyped schema lands here too, as TypeAny, so an executor can reject it.
 	case serde.TypeEnum, serde.TypeString, serde.TypeInt, serde.TypeDouble, serde.TypeBoolean,
 		serde.TypeAny:
 		if fieldCtx != nil {
@@ -275,7 +275,7 @@ func isModernJSONSchema(draft *jsonschema2.Draft) bool {
 }
 
 func getType(schema *jsonschema2.Schema) serde.FieldType {
-	if isEmptySchema(schema) {
+	if isUntyped(schema) {
 		return serde.TypeAny
 	}
 	types := schema.Types
@@ -323,27 +323,27 @@ func getType(schema *jsonschema2.Schema) serde.FieldType {
 	}
 }
 
-// isEmptySchema reports whether the schema accepts any value: true, or {} carrying nothing
-// but annotations and extensions such as tags.
-func isEmptySchema(s *jsonschema2.Schema) bool {
+// isUntyped reports whether the schema accepts a value of any type to the walk: true, or a
+// schema with no type and nothing the walk follows or types by. Value-only constraints such as
+// minLength or required do not give it a type.
+func isUntyped(s *jsonschema2.Schema) bool {
 	if s.Always != nil {
 		return *s.Always
 	}
-	return s.Format == "" && s.Ref == nil && s.RecursiveRef == nil && s.DynamicRef == nil &&
-		len(s.Types) == 0 && s.Constant == nil && s.Enum == nil && s.Not == nil &&
-		len(s.AllOf) == 0 && len(s.AnyOf) == 0 && len(s.OneOf) == 0 && s.If == nil &&
-		s.MinProperties == -1 && s.MaxProperties == -1 && len(s.Required) == 0 &&
-		len(s.Properties) == 0 && s.PropertyNames == nil && len(s.PatternProperties) == 0 &&
-		s.AdditionalProperties == nil && len(s.Dependencies) == 0 &&
-		len(s.DependentRequired) == 0 && len(s.DependentSchemas) == 0 &&
-		s.UnevaluatedProperties == nil &&
-		s.MinItems == -1 && s.MaxItems == -1 && !s.UniqueItems && s.Items == nil &&
-		s.AdditionalItems == nil && len(s.PrefixItems) == 0 && s.Items2020 == nil &&
-		s.Contains == nil && s.UnevaluatedItems == nil &&
-		s.MinLength == -1 && s.MaxLength == -1 && s.Pattern == nil &&
-		s.ContentEncoding == "" && s.ContentMediaType == "" && s.ContentSchema == nil &&
-		s.Minimum == nil && s.ExclusiveMinimum == nil && s.Maximum == nil &&
-		s.ExclusiveMaximum == nil && s.MultipleOf == nil
+	return len(s.Types) == 0 && s.Ref == nil && len(s.AllOf) == 0 && len(s.AnyOf) == 0 &&
+		len(s.OneOf) == 0 && s.Not == nil && s.If == nil && s.Constant == nil && s.Enum == nil &&
+		len(s.Properties) == 0 && itemSchema(s) == nil
+}
+
+// itemSchema returns the items schema the walk descends into, or nil.
+func itemSchema(s *jsonschema2.Schema) *jsonschema2.Schema {
+	if isModernJSONSchema(s.Draft) {
+		return s.Items2020
+	}
+	if sch, ok := s.Items.(*jsonschema2.Schema); ok {
+		return sch
+	}
+	return nil
 }
 
 // resolveRefs follows $ref until it reaches a schema that is not a reference, or a cycle.
@@ -357,14 +357,14 @@ func resolveRefs(s *jsonschema2.Schema) *jsonschema2.Schema {
 }
 
 // isConcrete reports whether the transform walk transforms a value against this schema,
-// rather than passing over it as it does a not, conditional, false or empty schema.
+// rather than passing over it as it does a not, conditional, false or untyped schema.
 func isConcrete(s *jsonschema2.Schema) bool {
-	if s.Ref != nil || s.Always != nil || isEmptySchema(s) {
+	if s.Ref != nil || s.Always != nil || isUntyped(s) {
 		return false
 	}
 	return len(s.Types) > 0 || len(s.Constant) > 0 || len(s.Enum) > 0 ||
 		len(s.Properties) > 0 || len(s.AllOf) > 0 || len(s.AnyOf) > 0 || len(s.OneOf) > 0 ||
-		s.Items != nil || s.Items2020 != nil
+		itemSchema(s) != nil
 }
 
 func getInlineTags(schema *jsonschema2.Schema) []string {

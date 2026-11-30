@@ -2878,3 +2878,27 @@ func TestJSONSchemaSerdeEncryptionEmptyConjunctByReference(t *testing.T) {
 		`"confluent:tags": ["PII"]}}}`
 	assertEncryptedRoundTrip(t, schema, "PII", `{"id": "1", "profile": "secret"}`, "secret")
 }
+
+// A typeless schema with only value constraints is untyped, so a tagged one is rejected.
+func TestJSONSchemaSerdeEncryptionUntypedMinLength(t *testing.T) {
+	assertVariantEncryptionRejected(t, `{"minLength": 3, "confluent:tags": ["PII"]}`,
+		`"123-45-6789"`)
+}
+
+func TestJSONSchemaSerdeEncryptionUntypedMinItems(t *testing.T) {
+	assertVariantEncryptionRejected(t, `{"minItems": 1, "confluent:tags": ["PII"]}`,
+		`["123-45-6789"]`)
+}
+
+// A typeless schema with properties is walked as a record: its tagged property is encrypted.
+func TestJSONSchemaSerdeEncryptionTypelessContainer(t *testing.T) {
+	assertEncryptedRoundTrip(t,
+		variantSchema(`{"properties": {"name": {"type": "string", "confluent:tags": ["PII"]}}}`),
+		"PII", `{"id": "1", "profile": {"name": "123-45-6789"}}`, "123-45-6789")
+}
+
+func TestJSONSchemaSerdeEncryptionUntypedConjunct(t *testing.T) {
+	assertEncryptedRoundTrip(t,
+		variantSchema(`{"allOf": [{"minLength": 3}, {"type": "string"}], "confluent:tags": ["PII"]}`),
+		"PII", `{"id": "1", "profile": "123-45-6789"}`, "123-45-6789")
+}
