@@ -3962,3 +3962,68 @@ func TestAvroSerdeEncryptionVariantStructContainers(t *testing.T) {
 	}
 	serde.MaybeFail("round trip", nil, serde.Expect(newobj, expected))
 }
+
+// celFieldRoundTrip serializes msg under one untagged CEL_FIELD write rule and reads it back
+// into into, without the rule.
+func celFieldRoundTrip(t *testing.T, schema string, expr string, msg interface{},
+	into interface{}) {
+	serde.MaybeFail = serde.InitFailFunc(t)
+	var err error
+
+	conf := schemaregistry.NewConfig("mock://")
+
+	client, err := schemaregistry.NewClient(conf)
+	serde.MaybeFail("Schema Registry configuration", err)
+
+	serConfig := NewSerializerConfig()
+	serConfig.AutoRegisterSchemas = false
+	serConfig.UseLatestVersion = true
+	ser, err := NewSerializer(client, serde.ValueSerde, serConfig)
+	serde.MaybeFail("Serializer configuration", err)
+
+	celRule := schemaregistry.Rule{
+		Name: "test-cel",
+		Kind: "TRANSFORM",
+		Mode: "WRITE",
+		Type: "CEL_FIELD",
+		Expr: expr,
+	}
+	ruleSet := schemaregistry.RuleSet{
+		DomainRules: []schemaregistry.Rule{celRule},
+	}
+
+	info := schemaregistry.SchemaInfo{
+		Schema:     schema,
+		SchemaType: "AVRO",
+		RuleSet:    &ruleSet,
+	}
+
+	id, err := client.Register("topic1-value", info, false)
+	serde.MaybeFail("Schema registration", err)
+	if id <= 0 {
+		t.Errorf("Expected valid schema id, found %d", id)
+	}
+
+	payload, err := ser.Serialize("topic1", msg)
+	serde.MaybeFail("serialization", err)
+
+	deser, err := NewDeserializer(client, serde.ValueSerde, NewDeserializerConfig())
+	serde.MaybeFail("Deserializer configuration", err)
+	deser.Client = ser.Client
+
+	err = deser.DeserializeInto("topic1", payload, into)
+	serde.MaybeFail("deserialization into", err)
+}
+
+// An untagged CEL_FIELD rule walks into the variant and reaches its bytes.
+func TestAvroSerdeCELFieldUntaggedReachesVariantBytes(t *testing.T) {
+	obj := map[string]interface{}{"payload": ssnVariant(t)}
+	var newobj map[string]interface{}
+	celFieldRoundTrip(t, variantFieldSchema,
+		`typeName == 'BYTES' && name == 'value' ? b'\x0c\x05' : value`, &obj, &newobj)
+	expected := map[string]interface{}{"payload": map[string]interface{}{
+		"metadata": ssnVariant(t)["metadata"],
+		"value":    []byte{0x0c, 0x05},
+	}}
+	serde.MaybeFail("round trip", nil, serde.Expect(newobj, expected))
+}

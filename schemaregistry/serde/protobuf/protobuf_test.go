@@ -1918,3 +1918,75 @@ func dynamicVariantEncryptionRoundTrip(t *testing.T, schema string, tags []strin
 		t.Errorf("round trip: got %v, want %v", newobj, obj)
 	}
 }
+
+// An untagged CEL_FIELD rule walks into the variant and reaches its bytes.
+func TestProtobufSerdeCELFieldUntaggedReachesVariantBytes(t *testing.T) {
+	serde.MaybeFail = serde.InitFailFunc(t)
+	var err error
+
+	docSchema := `syntax = "proto3";
+package test;
+import "confluent/type/variant.proto";
+message Doc {
+  confluent.type.Variant payload = 1;
+}
+`
+	conf := schemaregistry.NewConfig("mock://")
+
+	client, err := schemaregistry.NewClient(conf)
+	serde.MaybeFail("Schema Registry configuration", err)
+
+	serConfig := NewSerializerConfig()
+	serConfig.AutoRegisterSchemas = false
+	serConfig.UseLatestVersion = true
+	ser, err := NewSerializer(client, serde.ValueSerde, serConfig)
+	serde.MaybeFail("Serializer configuration", err)
+
+	celRule := schemaregistry.Rule{
+		Name: "test-cel",
+		Kind: "TRANSFORM",
+		Mode: "WRITE",
+		Type: "CEL_FIELD",
+		Expr: `typeName == 'BYTES' && name == 'value' ? b'\x0c\x05' : value`,
+	}
+	ruleSet := schemaregistry.RuleSet{
+		DomainRules: []schemaregistry.Rule{celRule},
+	}
+
+	info := schemaregistry.SchemaInfo{
+		Schema:     docSchema,
+		SchemaType: "PROTOBUF",
+		RuleSet:    &ruleSet,
+	}
+
+	id, err := client.Register("topic1-value", info, false)
+	serde.MaybeFail("Schema registration", err)
+	if id <= 0 {
+		t.Errorf("Expected valid schema id, found %d", id)
+	}
+
+	docDesc := parseMessageDescriptor(t, docSchema, "test.Doc")
+	payloadFd := docDesc.Fields().ByName("payload")
+	original := ssnDynamicVariant(t, payloadFd.Message())
+	obj := dynamicpb.NewMessage(docDesc)
+	obj.Set(payloadFd, protoreflect.ValueOfMessage(original))
+
+	payload, err := ser.Serialize("topic1", obj)
+	serde.MaybeFail("serialization", err)
+
+	deser, err := NewDeserializer(client, serde.ValueSerde, NewDeserializerConfig())
+	serde.MaybeFail("Deserializer configuration", err)
+	deser.Client = ser.Client
+
+	newobj := dynamicpb.NewMessage(docDesc)
+	err = deser.DeserializeInto("topic1", payload, newobj)
+	serde.MaybeFail("deserialization", err)
+
+	variantDesc := payloadFd.Message()
+	expected := ssnDynamicVariant(t, variantDesc)
+	expected.Set(variantDesc.Fields().ByName("value"), protoreflect.ValueOfBytes([]byte{0x0c, 0x05}))
+	got := newobj.Get(payloadFd).Message().Interface()
+	if !proto.Equal(got, expected) {
+		t.Errorf("round trip: got %v, want %v", got, expected)
+	}
+}

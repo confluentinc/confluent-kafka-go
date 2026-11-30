@@ -2706,8 +2706,8 @@ func TestJSONSchemaSerdeWithBackwardCompatibleFieldRemoval(t *testing.T) {
 	serde.MaybeFail("deserialization", err, serde.Expect(newobj, &PairA{A: "x"}))
 }
 
-// encryptJSON serializes message under an ENCRYPT rule for tag, returning the payload and a
-// deserializer that reads it back.
+// encryptJSON serializes message under an ENCRYPT rule for tag (none if empty), returning the
+// payload and a deserializer that reads it back.
 func encryptJSON(t *testing.T, schema string, tag string, message string) ([]byte, *Deserializer, error) {
 	serde.MaybeFail = serde.InitFailFunc(t)
 	var err error
@@ -2726,12 +2726,16 @@ func encryptJSON(t *testing.T, schema string, tag string, message string) ([]byt
 	ser, err := NewSerializer(client, serde.ValueSerde, serConfig)
 	serde.MaybeFail("Serializer configuration", err)
 
+	var tags []string
+	if tag != "" {
+		tags = []string{tag}
+	}
 	encRule := schemaregistry.Rule{
 		Name: "test-encrypt",
 		Kind: "TRANSFORM",
 		Mode: "WRITEREAD",
 		Type: "ENCRYPT",
-		Tags: []string{tag},
+		Tags: tags,
 		Params: map[string]string{
 			"encrypt.kek.name":   "kek1",
 			"encrypt.kms.type":   "local-kms",
@@ -2901,4 +2905,68 @@ func TestJSONSchemaSerdeEncryptionUntypedConjunct(t *testing.T) {
 	assertEncryptedRoundTrip(t,
 		variantSchema(`{"allOf": [{"minLength": 3}, {"type": "string"}], "confluent:tags": ["PII"]}`),
 		"PII", `{"id": "1", "profile": "123-45-6789"}`, "123-45-6789")
+}
+
+// An untagged ENCRYPT rule reaches a {} field and rejects it.
+func TestJSONSchemaSerdeEncryptionVariantUntaggedRule(t *testing.T) {
+	_, _, err := encryptJSON(t, variantSchema(`{}`), "",
+		`{"id": "1", "profile": {"ssn": "123-45-6789"}}`)
+	assertAnyNotSupported(t, err)
+}
+
+// An untagged CEL_FIELD rule transforms the string and skips the {} field, which would fail
+// the expression if it were evaluated.
+func TestJSONSchemaSerdeCELFieldUntaggedSkipsVariant(t *testing.T) {
+	serde.MaybeFail = serde.InitFailFunc(t)
+	var err error
+
+	conf := schemaregistry.NewConfig("mock://")
+
+	client, err := schemaregistry.NewClient(conf)
+	serde.MaybeFail("Schema Registry configuration", err)
+
+	serConfig := NewSerializerConfig()
+	serConfig.AutoRegisterSchemas = false
+	serConfig.UseLatestVersion = true
+	ser, err := NewSerializer(client, serde.ValueSerde, serConfig)
+	serde.MaybeFail("Serializer configuration", err)
+
+	celRule := schemaregistry.Rule{
+		Name: "test-cel",
+		Kind: "TRANSFORM",
+		Mode: "WRITE",
+		Type: "CEL_FIELD",
+		Expr: "value + '-suffix'",
+	}
+	ruleSet := schemaregistry.RuleSet{
+		DomainRules: []schemaregistry.Rule{celRule},
+	}
+
+	info := schemaregistry.SchemaInfo{
+		Schema:     variantSchema(`{}`),
+		SchemaType: "JSON",
+		RuleSet:    &ruleSet,
+	}
+
+	id, err := client.Register("topic1-value", info, false)
+	serde.MaybeFail("Schema registration", err)
+	if id <= 0 {
+		t.Errorf("Expected valid schema id, found %d", id)
+	}
+
+	var obj interface{}
+	serde.MaybeFail("message", json.Unmarshal([]byte(`{"id": "1", "profile": {"ssn": "123-45-6789"}}`), &obj))
+	payload, err := ser.Serialize("topic1", &obj)
+	serde.MaybeFail("serialization", err)
+
+	deser, err := NewDeserializer(client, serde.ValueSerde, NewDeserializerConfig())
+	serde.MaybeFail("Deserializer configuration", err)
+	deser.Client = ser.Client
+
+	var expected map[string]interface{}
+	serde.MaybeFail("message", json.Unmarshal(
+		[]byte(`{"id": "1-suffix", "profile": {"ssn": "123-45-6789"}}`), &expected))
+	var newobj map[string]interface{}
+	err = deser.DeserializeInto("topic1", payload, &newobj)
+	serde.MaybeFail("deserialization", err, serde.Expect(newobj, expected))
 }
