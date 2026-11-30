@@ -17,6 +17,7 @@
 package protobuf
 
 import (
+	"bytes"
 	"errors"
 	"strings"
 	"testing"
@@ -30,9 +31,13 @@ import (
 	_ "github.com/confluentinc/confluent-kafka-go/v2/schemaregistry/rules/jsonata"
 
 	"github.com/confluentinc/confluent-kafka-go/v2/schemaregistry"
+	typepb "github.com/confluentinc/confluent-kafka-go/v2/schemaregistry/confluent/type"
 	"github.com/confluentinc/confluent-kafka-go/v2/schemaregistry/serde"
+	"github.com/confluentinc/confluent-kafka-go/v2/schemaregistry/serde/variant"
 	"github.com/confluentinc/confluent-kafka-go/v2/schemaregistry/test"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/reflect/protoreflect"
+	"google.golang.org/protobuf/types/dynamicpb"
 )
 
 const (
@@ -1676,5 +1681,240 @@ func TestProtobufSerdeWithMissingMessageIndexes(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "message indexes are absent or malformed") {
 		t.Fatalf("expected error to contain 'message indexes are absent or malformed', got: %v", err)
+	}
+}
+
+const valueTypesSchema = `
+syntax = "proto3";
+
+package test;
+option go_package="../test";
+
+import "confluent/meta.proto";
+import "confluent/type/decimal.proto";
+import "confluent/type/variant.proto";
+import "google/protobuf/timestamp.proto";
+
+message ValueTypes {
+  confluent.type.Decimal amount = 1 [(confluent.field_meta) = { tags: "AMOUNT" }];
+  google.protobuf.Timestamp ts = 2 [(confluent.field_meta) = { tags: "TS" }];
+  confluent.type.Variant data = 3 [(confluent.field_meta) = { tags: "DATA" }];
+  string label = 4 [(confluent.field_meta) = { tags: "LABEL" }];
+  int32 count = 5;
+}
+`
+
+func TestProtobufSerdeEncryptionVariant(t *testing.T) {
+	serde.MaybeFail = serde.InitFailFunc(t)
+	var err error
+
+	conf := schemaregistry.NewConfig("mock://")
+
+	client, err := schemaregistry.NewClient(conf)
+	serde.MaybeFail("Schema Registry configuration", err)
+
+	serConfig := NewSerializerConfig()
+	serConfig.AutoRegisterSchemas = false
+	serConfig.UseLatestVersion = true
+	serConfig.RuleConfig = map[string]string{
+		"secret": "mysecret",
+	}
+	ser, err := NewSerializer(client, serde.ValueSerde, serConfig)
+	serde.MaybeFail("Serializer configuration", err)
+
+	encRule := schemaregistry.Rule{
+		Name: "test-encrypt",
+		Kind: "TRANSFORM",
+		Mode: "WRITEREAD",
+		Type: "ENCRYPT",
+		Tags: []string{"DATA"},
+		Params: map[string]string{
+			"encrypt.kek.name":   "kek1",
+			"encrypt.kms.type":   "local-kms",
+			"encrypt.kms.key.id": "mykey",
+		},
+		OnFailure: "ERROR,NONE",
+	}
+	ruleSet := schemaregistry.RuleSet{
+		DomainRules: []schemaregistry.Rule{encRule},
+	}
+
+	info := schemaregistry.SchemaInfo{
+		Schema:     valueTypesSchema,
+		SchemaType: "PROTOBUF",
+		RuleSet:    &ruleSet,
+	}
+
+	id, err := client.Register("topic1-value", info, false)
+	serde.MaybeFail("Schema registration", err)
+	if id <= 0 {
+		t.Errorf("Expected valid schema id, found %d", id)
+	}
+
+	v, err := variant.ParseJSON(`{"ssn": "123-45-6789"}`)
+	serde.MaybeFail("variant", err)
+	obj := test.ValueTypes{
+		Data:  &typepb.Variant{Metadata: v.MetadataBytes(), Value: v.ValueBytes()},
+		Label: "hi",
+	}
+
+	payload, err := ser.Serialize("topic1", &obj)
+	serde.MaybeFail("serialization", err)
+	// The metadata holds the key "ssn" and the value the string, so both must be encrypted.
+	for _, plaintext := range []string{"ssn", "123-45-6789"} {
+		if bytes.Contains(payload, []byte(plaintext)) {
+			t.Errorf("variant written in plaintext: found %q", plaintext)
+		}
+	}
+
+	deserConfig := NewDeserializerConfig()
+	deserConfig.RuleConfig = map[string]string{
+		"secret": "mysecret",
+	}
+	deser, err := NewDeserializer(client, serde.ValueSerde, deserConfig)
+	serde.MaybeFail("Deserializer configuration", err)
+	deser.Client = ser.Client
+
+	err = deser.ProtoRegistry.RegisterMessage(obj.ProtoReflect().Type())
+	serde.MaybeFail("register message", err)
+
+	newobj, err := deser.Deserialize("topic1", payload)
+	serde.MaybeFail("deserialization", err)
+	if !proto.Equal(newobj.(*test.ValueTypes), &obj) {
+		t.Errorf("round trip: got %v, want %v", newobj, &obj)
+	}
+}
+
+// An untagged rule walks into the variant and encrypts its metadata and value as bytes.
+func TestProtobufSerdeEncryptionVariantUntaggedRule(t *testing.T) {
+	docSchema := `syntax = "proto3";
+package test;
+import "confluent/type/variant.proto";
+message Doc {
+  confluent.type.Variant payload = 1;
+}
+`
+	docDesc := parseMessageDescriptor(t, docSchema, "test.Doc")
+	payloadFd := docDesc.Fields().ByName("payload")
+	obj := dynamicpb.NewMessage(docDesc)
+	obj.Set(payloadFd, protoreflect.ValueOfMessage(ssnDynamicVariant(t, payloadFd.Message())))
+	dynamicVariantEncryptionRoundTrip(t, docSchema, nil, obj)
+}
+
+const variantContainersSchema = `syntax = "proto3";
+package test;
+import "confluent/meta.proto";
+import "confluent/type/variant.proto";
+message Docs {
+  repeated confluent.type.Variant items = 1 [(confluent.field_meta) = { tags: "PII" }];
+  map<string, confluent.type.Variant> by_name = 2 [(confluent.field_meta) = { tags: "PII" }];
+}
+`
+
+func variantContainers(t *testing.T) *dynamicpb.Message {
+	desc := parseMessageDescriptor(t, variantContainersSchema, "test.Docs")
+	itemsFd, byNameFd := desc.Fields().ByName("items"), desc.Fields().ByName("by_name")
+	obj := dynamicpb.NewMessage(desc)
+	items := obj.Mutable(itemsFd).List()
+	items.Append(protoreflect.ValueOfMessage(ssnDynamicVariant(t, itemsFd.Message())))
+	items.Append(protoreflect.ValueOfMessage(ssnDynamicVariant(t, itemsFd.Message())))
+	byName := obj.Mutable(byNameFd).Map()
+	byName.Set(protoreflect.ValueOfString("a").MapKey(),
+		protoreflect.ValueOfMessage(ssnDynamicVariant(t, byNameFd.MapValue().Message())))
+	return obj
+}
+
+func TestProtobufSerdeEncryptionVariantContainers(t *testing.T) {
+	dynamicVariantEncryptionRoundTrip(t, variantContainersSchema, []string{"PII"},
+		variantContainers(t))
+}
+
+func TestProtobufSerdeEncryptionVariantContainersUntaggedRule(t *testing.T) {
+	dynamicVariantEncryptionRoundTrip(t, variantContainersSchema, nil, variantContainers(t))
+}
+
+func ssnDynamicVariant(t *testing.T, desc protoreflect.MessageDescriptor) *dynamicpb.Message {
+	v, err := variant.ParseJSON(`{"ssn": "123-45-6789"}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	msg := dynamicpb.NewMessage(desc)
+	msg.Set(desc.Fields().ByName("metadata"), protoreflect.ValueOfBytes(v.MetadataBytes()))
+	msg.Set(desc.Fields().ByName("value"), protoreflect.ValueOfBytes(v.ValueBytes()))
+	return msg
+}
+
+// dynamicVariantEncryptionRoundTrip serializes obj under an ENCRYPT rule with the given tags,
+// checks that no variant's metadata (holding "ssn") or value is in plaintext, and that obj
+// reads back.
+func dynamicVariantEncryptionRoundTrip(t *testing.T, schema string, tags []string,
+	obj *dynamicpb.Message) {
+	serde.MaybeFail = serde.InitFailFunc(t)
+	var err error
+
+	conf := schemaregistry.NewConfig("mock://")
+
+	client, err := schemaregistry.NewClient(conf)
+	serde.MaybeFail("Schema Registry configuration", err)
+
+	serConfig := NewSerializerConfig()
+	serConfig.AutoRegisterSchemas = false
+	serConfig.UseLatestVersion = true
+	serConfig.RuleConfig = map[string]string{
+		"secret": "mysecret",
+	}
+	ser, err := NewSerializer(client, serde.ValueSerde, serConfig)
+	serde.MaybeFail("Serializer configuration", err)
+
+	encRule := schemaregistry.Rule{
+		Name: "test-encrypt",
+		Kind: "TRANSFORM",
+		Mode: "WRITEREAD",
+		Type: "ENCRYPT",
+		Tags: tags,
+		Params: map[string]string{
+			"encrypt.kek.name":   "kek1",
+			"encrypt.kms.type":   "local-kms",
+			"encrypt.kms.key.id": "mykey",
+		},
+		OnFailure: "ERROR,NONE",
+	}
+	ruleSet := schemaregistry.RuleSet{
+		DomainRules: []schemaregistry.Rule{encRule},
+	}
+
+	info := schemaregistry.SchemaInfo{
+		Schema:     schema,
+		SchemaType: "PROTOBUF",
+		RuleSet:    &ruleSet,
+	}
+
+	id, err := client.Register("topic1-value", info, false)
+	serde.MaybeFail("Schema registration", err)
+	if id <= 0 {
+		t.Errorf("Expected valid schema id, found %d", id)
+	}
+
+	payload, err := ser.Serialize("topic1", obj)
+	serde.MaybeFail("serialization", err)
+	for _, plaintext := range []string{"ssn", "123-45-6789"} {
+		if bytes.Contains(payload, []byte(plaintext)) {
+			t.Errorf("variant written in plaintext: found %q", plaintext)
+		}
+	}
+
+	deserConfig := NewDeserializerConfig()
+	deserConfig.RuleConfig = map[string]string{
+		"secret": "mysecret",
+	}
+	deser, err := NewDeserializer(client, serde.ValueSerde, deserConfig)
+	serde.MaybeFail("Deserializer configuration", err)
+	deser.Client = ser.Client
+
+	newobj := dynamicpb.NewMessage(obj.Descriptor())
+	err = deser.DeserializeInto("topic1", payload, newobj)
+	serde.MaybeFail("deserialization", err)
+	if !proto.Equal(newobj, obj) {
+		t.Errorf("round trip: got %v, want %v", newobj, obj)
 	}
 }
