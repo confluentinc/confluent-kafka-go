@@ -48,8 +48,8 @@ func transform(ctx serde.RuleContext, schema *jsonschema2.Schema, path string, m
 	}
 	if len(schema.AllOf) > 0 || len(schema.AnyOf) > 0 || len(schema.OneOf) > 0 {
 		if len(schema.AllOf) > 0 {
-			// An untyped conjunct gives no type, so it is skipped when another conjunct gives a
-			// concrete type; otherwise it is walked, and the field is treated as a variant.
+			// A conjunct that declares nothing to walk adds no constraint the walk can use, so
+			// it is skipped when another conjunct is concrete; otherwise it is walked.
 			typed := false
 			for _, subschema := range schema.AllOf {
 				if isConcrete(resolveRefs(subschema)) {
@@ -58,7 +58,7 @@ func transform(ctx serde.RuleContext, schema *jsonschema2.Schema, path string, m
 				}
 			}
 			for _, subschema := range schema.AllOf {
-				if typed && isUntyped(resolveRefs(subschema)) {
+				if typed && !isConcrete(resolveRefs(subschema)) {
 					continue
 				}
 				result, err := transform(ctx, subschema, path, msg, fieldTransform)
@@ -106,14 +106,8 @@ func transform(ctx serde.RuleContext, schema *jsonschema2.Schema, path string, m
 			}
 			msg = result
 		}
-		var itemSchema *jsonschema2.Schema
-		if isModernJSONSchema(schema.Draft) {
-			itemSchema = schema.Items2020
-		} else if sch, ok := schema.Items.(*jsonschema2.Schema); ok {
-			itemSchema = sch
-		}
-		if itemSchema != nil {
-			result, err := transformArray(ctx, msg, itemSchema, path, fieldTransform)
+		if hasItems(schema) {
+			result, err := transformArray(ctx, msg, schema, path, fieldTransform)
 			if err != nil {
 				return nil, err
 			}
@@ -121,16 +115,9 @@ func transform(ctx serde.RuleContext, schema *jsonschema2.Schema, path string, m
 		}
 		return msg, nil
 	}
-	if isModernJSONSchema(schema.Draft) {
-		sch := schema.Items2020
-		if sch != nil {
-			return transformArray(ctx, msg, sch, path, fieldTransform)
-		}
-	} else {
-		sch, ok := schema.Items.(*jsonschema2.Schema)
-		if ok {
-			return transformArray(ctx, msg, sch, path, fieldTransform)
-		}
+	// An array with no item schema is walked too, its elements untyped.
+	if hasItems(schema) || getType(schema) == serde.TypeArray {
+		return transformArray(ctx, msg, schema, path, fieldTransform)
 	}
 	if schema.Ref != nil {
 		return transform(ctx, schema.Ref, path, msg, fieldTransform)
@@ -143,29 +130,44 @@ func transform(ctx serde.RuleContext, schema *jsonschema2.Schema, path string, m
 			return nil, fmt.Errorf("message of kind %s is not a struct or map", val.Kind())
 		}
 		return transformProperties(ctx, schema, path, msg, fieldTransform)
-	// An untyped schema lands here too, as TypeAny, so an executor can reject it.
-	case serde.TypeEnum, serde.TypeString, serde.TypeInt, serde.TypeDouble, serde.TypeBoolean,
-		serde.TypeAny:
-		if fieldCtx != nil {
-			ruleTags := ctx.Rule.Tags
-			if len(ruleTags) == 0 || !disjoint(ruleTags, fieldCtx.Tags) {
-				val := deref(msg)
-				if typ == serde.TypeAny && !val.IsValid() {
-					// A null variant has nothing to transform.
-					return msg, nil
-				}
-				newVal, err := fieldTransform.Transform(ctx, *fieldCtx, val.Interface())
-				if err != nil {
-					return nil, err
-				}
-				result := reflect.ValueOf(newVal)
-				return &result, nil
-			}
+	case serde.TypeMap:
+		// No property is declared to walk, so a rule gets the object whole.
+		val := deref(msg)
+		if !val.IsValid() || (val.Kind() == reflect.Map && val.Len() == 0) {
+			return msg, nil
 		}
-		return msg, nil
+		return transformLeaf(ctx, fieldCtx, msg, fieldTransform)
+	case serde.TypeEnum, serde.TypeString, serde.TypeInt, serde.TypeDouble, serde.TypeBoolean:
+		return transformLeaf(ctx, fieldCtx, msg, fieldTransform)
+	// An untyped schema lands here, so an executor can reject it.
+	case serde.TypeAny:
+		if !deref(msg).IsValid() {
+			// A null variant has nothing to transform.
+			return msg, nil
+		}
+		return transformLeaf(ctx, fieldCtx, msg, fieldTransform)
 	default:
 		return msg, nil
 	}
+}
+
+// transformLeaf hands the value to the field transform when the field's tags match the rule.
+// The root message, which has no field context, is never handed over.
+func transformLeaf(ctx serde.RuleContext, fieldCtx *serde.FieldContext, msg *reflect.Value,
+	fieldTransform serde.FieldTransform) (*reflect.Value, error) {
+	if fieldCtx == nil {
+		return msg, nil
+	}
+	ruleTags := ctx.Rule.Tags
+	if len(ruleTags) != 0 && disjoint(ruleTags, fieldCtx.Tags) {
+		return msg, nil
+	}
+	newVal, err := fieldTransform.Transform(ctx, *fieldCtx, deref(msg).Interface())
+	if err != nil {
+		return nil, err
+	}
+	result := reflect.ValueOf(newVal)
+	return &result, nil
 }
 
 func fieldByNames(value *reflect.Value) map[string]*reflect.Value {
@@ -259,7 +261,7 @@ func transformArray(ctx serde.RuleContext, msg *reflect.Value, sch *jsonschema2.
 	}
 	for i := 0; i < val.Len(); i++ {
 		item := val.Index(i)
-		newVal, err := transform(ctx, sch, path, &item, fieldTransform)
+		newVal, err := transform(ctx, itemSchemaAt(sch, i), path, &item, fieldTransform)
 		if err != nil {
 			return nil, err
 		}
@@ -332,18 +334,45 @@ func isUntyped(s *jsonschema2.Schema) bool {
 	}
 	return len(s.Types) == 0 && s.Ref == nil && len(s.AllOf) == 0 && len(s.AnyOf) == 0 &&
 		len(s.OneOf) == 0 && s.Not == nil && s.If == nil && s.Constant == nil && s.Enum == nil &&
-		len(s.Properties) == 0 && itemSchema(s) == nil
+		len(s.Properties) == 0 && !hasItems(s)
 }
 
-// itemSchema returns the items schema the walk descends into, or nil.
-func itemSchema(s *jsonschema2.Schema) *jsonschema2.Schema {
-	if isModernJSONSchema(s.Draft) {
-		return s.Items2020
+// hasItems reports whether the schema declares an item schema, for all items or a tuple.
+// Only the fields of the schema's own draft are set, so they are read by presence.
+func hasItems(s *jsonschema2.Schema) bool {
+	return s.Items2020 != nil || len(s.PrefixItems) > 0 || s.Items != nil
+}
+
+// itemSchemaAt returns the schema of element i of an array: the one for all items, else the
+// tuple's, else the one for additional items. An element with none of them is untyped.
+func itemSchemaAt(s *jsonschema2.Schema, i int) *jsonschema2.Schema {
+	if s.Items2020 != nil || len(s.PrefixItems) > 0 {
+		if i < len(s.PrefixItems) {
+			return s.PrefixItems[i]
+		}
+		if s.Items2020 != nil {
+			return s.Items2020
+		}
+		return untypedSchema(s)
 	}
-	if sch, ok := s.Items.(*jsonschema2.Schema); ok {
-		return sch
+	switch items := s.Items.(type) {
+	case *jsonschema2.Schema:
+		return items
+	case []*jsonschema2.Schema:
+		if i < len(items) {
+			return items[i]
+		}
+		if additional, ok := s.AdditionalItems.(*jsonschema2.Schema); ok {
+			return additional
+		}
 	}
-	return nil
+	return untypedSchema(s)
+}
+
+// untypedSchema is a true schema of the same draft, for an element no schema describes.
+func untypedSchema(s *jsonschema2.Schema) *jsonschema2.Schema {
+	always := true
+	return &jsonschema2.Schema{Draft: s.Draft, Always: &always}
 }
 
 // resolveRefs follows $ref until it reaches a schema that is not a reference, or a cycle.
@@ -357,14 +386,18 @@ func resolveRefs(s *jsonschema2.Schema) *jsonschema2.Schema {
 }
 
 // isConcrete reports whether the transform walk transforms a value against this schema,
-// rather than passing over it as it does a not, conditional, false or untyped schema.
+// rather than passing over it as it does a not, conditional, false or untyped schema, or
+// having nothing in it to walk, as with an array with no items or an object with no properties.
 func isConcrete(s *jsonschema2.Schema) bool {
 	if s.Ref != nil || s.Always != nil || isUntyped(s) {
 		return false
 	}
+	if typ := getType(s); typ == serde.TypeMap || (typ == serde.TypeArray && !hasItems(s)) {
+		return false
+	}
 	return len(s.Types) > 0 || len(s.Constant) > 0 || len(s.Enum) > 0 ||
 		len(s.Properties) > 0 || len(s.AllOf) > 0 || len(s.AnyOf) > 0 || len(s.OneOf) > 0 ||
-		itemSchema(s) != nil
+		hasItems(s)
 }
 
 func getInlineTags(schema *jsonschema2.Schema) []string {

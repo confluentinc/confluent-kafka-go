@@ -2780,10 +2780,7 @@ func variantSchema(profileSchema string) string {
 
 func assertAnyNotSupported(t *testing.T, err error) {
 	t.Helper()
-	want := "type 'ANY' not supported for encryption"
-	if err == nil || !strings.Contains(err.Error(), want) {
-		t.Errorf("expected an error containing %q, got %v", want, err)
-	}
+	assertTypeNotSupported(t, err, "ANY")
 }
 
 func assertVariantEncryptionRejected(t *testing.T, profileSchema string, profile string) {
@@ -2917,6 +2914,17 @@ func TestJSONSchemaSerdeEncryptionVariantUntaggedRule(t *testing.T) {
 // An untagged CEL_FIELD rule transforms the string and skips the {} field, which would fail
 // the expression if it were evaluated.
 func TestJSONSchemaSerdeCELFieldUntaggedSkipsVariant(t *testing.T) {
+	assertSuffixedByUntaggedCELField(t, variantSchema(`{}`))
+}
+
+// The same for a free-form object, which is handed over whole and skipped.
+func TestJSONSchemaSerdeCELFieldUntaggedSkipsFreeFormObject(t *testing.T) {
+	assertSuffixedByUntaggedCELField(t, variantSchema(`{"type": "object"}`))
+}
+
+// assertSuffixedByUntaggedCELField writes {"id": "1", "profile": {...}} under an untagged
+// CEL_FIELD rule appending a suffix, and checks only the id is changed.
+func assertSuffixedByUntaggedCELField(t *testing.T, schema string) {
 	serde.MaybeFail = serde.InitFailFunc(t)
 	var err error
 
@@ -2943,7 +2951,7 @@ func TestJSONSchemaSerdeCELFieldUntaggedSkipsVariant(t *testing.T) {
 	}
 
 	info := schemaregistry.SchemaInfo{
-		Schema:     variantSchema(`{}`),
+		Schema:     schema,
 		SchemaType: "JSON",
 		RuleSet:    &ruleSet,
 	}
@@ -2969,4 +2977,86 @@ func TestJSONSchemaSerdeCELFieldUntaggedSkipsVariant(t *testing.T) {
 	var newobj map[string]interface{}
 	err = deser.DeserializeInto("topic1", payload, &newobj)
 	serde.MaybeFail("deserialization", err, serde.Expect(newobj, expected))
+}
+
+func assertTypeNotSupported(t *testing.T, err error, typeName string) {
+	t.Helper()
+	want := "type '" + typeName + "' not supported for encryption"
+	if err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("expected an error containing %q, got %v", want, err)
+	}
+}
+
+// An element of an array with no item schema is untyped.
+func TestJSONSchemaSerdeEncryptionArrayWithoutItems(t *testing.T) {
+	assertVariantEncryptionRejected(t, `{"type": "array", "confluent:tags": ["PII"]}`,
+		`["secret"]`)
+}
+
+func TestJSONSchemaSerdeEncryptionEmptyArrayWithoutItems(t *testing.T) {
+	assertEncryptedRoundTrip(t, variantSchema(`{"type": "array", "confluent:tags": ["PII"]}`),
+		"PII", `{"id": "1", "profile": []}`, "")
+}
+
+const tupleSchema = `{"$schema": "http://json-schema.org/draft-07/schema#", "type": "object", ` +
+	`"properties": {"id": {"type": "string"}, "profile": {"type": "array", ` +
+	`"items": [{"type": "string"}], "confluent:tags": ["PII"]}}}`
+
+func TestJSONSchemaSerdeEncryptionTuple(t *testing.T) {
+	assertEncryptedRoundTrip(t, tupleSchema, "PII", `{"id": "1", "profile": ["secret"]}`, "secret")
+}
+
+// An element past the tuple, with no additionalItems schema, is untyped.
+func TestJSONSchemaSerdeEncryptionTuplePastItems(t *testing.T) {
+	_, _, err := encryptJSON(t, tupleSchema, "PII", `{"id": "1", "profile": ["secret", 42]}`)
+	assertAnyNotSupported(t, err)
+}
+
+func TestJSONSchemaSerdeEncryptionPrefixItems(t *testing.T) {
+	assertEncryptedRoundTrip(t,
+		variantSchema(`{"type": "array", "prefixItems": [{"type": "string"}], "confluent:tags": ["PII"]}`),
+		"PII", `{"id": "1", "profile": ["secret"]}`, "secret")
+}
+
+func TestJSONSchemaSerdeEncryptionPrefixItemsPastItems(t *testing.T) {
+	_, _, err := encryptJSON(t,
+		variantSchema(`{"type": "array", "prefixItems": [{"type": "string"}], "confluent:tags": ["PII"]}`),
+		"PII", `{"id": "1", "profile": ["secret", 42]}`)
+	assertAnyNotSupported(t, err)
+}
+
+// An object with no declared properties is handed to the rule whole.
+func TestJSONSchemaSerdeEncryptionObjectWithoutProperties(t *testing.T) {
+	_, _, err := encryptJSON(t, variantSchema(`{"type": "object", "confluent:tags": ["PII"]}`),
+		"PII", `{"id": "1", "profile": {"ssn": "secret"}}`)
+	assertTypeNotSupported(t, err, "MAP")
+}
+
+func TestJSONSchemaSerdeEncryptionEmptyObjectWithoutProperties(t *testing.T) {
+	assertEncryptedRoundTrip(t, variantSchema(`{"type": "object", "confluent:tags": ["PII"]}`),
+		"PII", `{"id": "1", "profile": {}}`, "")
+}
+
+func TestJSONSchemaSerdeEncryptionMapOfStrings(t *testing.T) {
+	_, _, err := encryptJSON(t, variantSchema(`{"type": "object", `+
+		`"additionalProperties": {"type": "string"}, "confluent:tags": ["PII"]}`),
+		"PII", `{"id": "1", "profile": {"k": "secret"}}`)
+	assertTypeNotSupported(t, err, "MAP")
+}
+
+// A conjunct with nothing to walk is skipped when another is concrete.
+func TestJSONSchemaSerdeEncryptionAllOfArrayAndMinItems(t *testing.T) {
+	assertEncryptedRoundTrip(t, variantSchema(`{"allOf": [{"type": "array", "items": `+
+		`{"type": "string"}}, {"minItems": 1}], "confluent:tags": ["PII"]}`),
+		"PII", `{"id": "1", "profile": ["secret"]}`, "secret")
+}
+
+// street carries the tag itself: an object's tag does not reach its properties in this client.
+func TestJSONSchemaSerdeEncryptionAllOfRefAndRequired(t *testing.T) {
+	schema := `{"type": "object", "definitions": {"Address": {"type": "object", ` +
+		`"properties": {"street": {"type": "string", "confluent:tags": ["PII"]}}}}, ` +
+		`"properties": {"id": {"type": "string"}, "profile": ` +
+		`{"allOf": [{"$ref": "#/definitions/Address"}, {"required": ["street"]}]}}}`
+	assertEncryptedRoundTrip(t, schema, "PII", `{"id": "1", "profile": {"street": "secret"}}`,
+		"secret")
 }
