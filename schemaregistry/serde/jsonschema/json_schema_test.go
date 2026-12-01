@@ -3229,3 +3229,9 @@ func assertArrayProfileEncryptedOnce(t *testing.T, profileSchema string) {
 		t.Errorf("expected one encryption: ciphertext %q, one encryption %q", got, once)
 	}
 }
+
+// A combined conjunct is concrete only if one of its parts is, so this one is skipped.
+func TestJSONSchemaSerdeEncryptionAllOfNestedNotConcrete(t *testing.T) {
+	assertProfileEncryptedOnce(t, `{"allOf": [{"type": "string"}, `+
+		`{"allOf": [{"not": {"const": "x"}}, {"minItems": 1}]}], "confluent:tags": ["PII"]}`)
+}

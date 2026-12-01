@@ -466,6 +466,10 @@ func resolveRefs(s *jsonschema2.Schema) *jsonschema2.Schema {
 // rather than passing over it as it does a not, conditional, false or untyped schema, or
 // having nothing in it to walk, as with an array with no items or an object with no properties.
 func isConcrete(s *jsonschema2.Schema) bool {
+	return isConcreteSeen(s, make(map[*jsonschema2.Schema]bool))
+}
+
+func isConcreteSeen(s *jsonschema2.Schema, seen map[*jsonschema2.Schema]bool) bool {
 	if s.Ref != nil || s.Always != nil || isUntyped(s) {
 		return false
 	}
@@ -473,9 +477,23 @@ func isConcrete(s *jsonschema2.Schema) bool {
 		(typ == serde.TypeArray && !hasItemSchema(s)) {
 		return false
 	}
-	return len(s.Types) > 0 || len(s.Constant) > 0 || len(s.Enum) > 0 ||
-		len(s.Properties) > 0 || len(s.AllOf) > 0 || len(s.AnyOf) > 0 || len(s.OneOf) > 0 ||
-		hasItemSchema(s)
+	if len(s.Types) > 0 || len(s.Constant) > 0 || len(s.Enum) > 0 || len(s.Properties) > 0 ||
+		hasItemSchema(s) {
+		return true
+	}
+	// Only combined: concrete when one of its parts is. seen stops a schema referring to itself.
+	if seen[s] {
+		return false
+	}
+	seen[s] = true
+	for _, parts := range [][]*jsonschema2.Schema{s.AllOf, s.AnyOf, s.OneOf} {
+		for _, part := range parts {
+			if isConcreteSeen(resolveRefs(part), seen) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func getInlineTags(schema *jsonschema2.Schema) []string {
