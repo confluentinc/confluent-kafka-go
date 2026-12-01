@@ -3203,3 +3203,44 @@ func TestJSONSchemaSerdeEncryptionIfOnly(t *testing.T) {
 			`"then": {"minLength": 1}, "confluent:tags": ["PII"]}`, profile)
 	}
 }
+
+// A valid anyOf branch with nothing to walk is skipped beside a concrete valid branch.
+func TestJSONSchemaSerdeEncryptionAnyOfArrayAndArrayWithoutItems(t *testing.T) {
+	assertArrayProfileEncryptedOnce(t, `{"anyOf": [{"type": "array", "items": {"type": "string"}}, `+
+		`{"type": "array"}], "confluent:tags": ["PII"]}`)
+}
+
+func TestJSONSchemaSerdeEncryptionAnyOfArrayAndMinItems(t *testing.T) {
+	assertArrayProfileEncryptedOnce(t, `{"anyOf": [{"type": "array", "items": {"type": "string"}}, `+
+		`{"minItems": 1}], "confluent:tags": ["PII"]}`)
+}
+
+func TestJSONSchemaSerdeEncryptionAnyOfStringAndObject(t *testing.T) {
+	assertProfileEncryptedOnce(t,
+		`{"anyOf": [{"type": "string"}, {"type": "object"}], "confluent:tags": ["PII"]}`)
+}
+
+// An explicit {} branch is still walked, so the variant is rejected.
+func TestJSONSchemaSerdeEncryptionAnyOfStringAndEmpty(t *testing.T) {
+	assertVariantEncryptionRejected(t,
+		`{"anyOf": [{"type": "string"}, {}], "confluent:tags": ["PII"]}`, `"secret"`)
+}
+
+// assertArrayProfileEncryptedOnce writes ["secret"] to a field of the given schema, and checks
+// it round-trips, is not in the payload, and its element has the length of one encryption.
+func assertArrayProfileEncryptedOnce(t *testing.T, profileSchema string) {
+	t.Helper()
+	message := `{"id": "1", "profile": ["secret"]}`
+	assertEncryptedRoundTrip(t, variantSchema(profileSchema), "PII", message, "secret")
+	once := encryptedProfile(t, `{"type": "string", "confluent:tags": ["PII"]}`,
+		`{"id": "1", "profile": "secret"}`)
+	payload, _, err := encryptJSON(t, variantSchema(profileSchema), "PII", message)
+	serde.MaybeFail("serialization", err)
+	var doc struct {
+		Profile []string `json:"profile"`
+	}
+	serde.MaybeFail("payload", json.Unmarshal(payload[5:], &doc))
+	if got := doc.Profile[0]; len(got) != len(once) {
+		t.Errorf("expected one encryption: ciphertext %q, one encryption %q", got, once)
+	}
+}

@@ -83,8 +83,8 @@ func transform(ctx serde.RuleContext, schema *jsonschema2.Schema, path string, m
 				}
 			}
 		} else { // AnyOf
-			// A valid branch untyped for this value is skipped when another valid branch is
-			// concrete, as the JVM client does.
+			// A valid branch that is not concrete is skipped when another valid branch is, as
+			// the JVM client does; an explicit {} branch is still walked, and rejected by ENCRYPT.
 			typed, err := hasConcreteValidBranch(schema.AnyOf, msg)
 			if err != nil {
 				return nil, err
@@ -94,7 +94,8 @@ func transform(ctx serde.RuleContext, schema *jsonschema2.Schema, path string, m
 				if err != nil {
 					return nil, err
 				}
-				if valid && typed && typeOf(resolveRefs(subschema), msg) == serde.TypeAny {
+				if valid && typed && !isConcrete(resolveRefs(subschema)) &&
+					!isEmptySchema(resolveRefs(subschema)) {
 					continue
 				}
 				if valid {
@@ -373,6 +374,29 @@ func hasConcreteValidBranch(branches []*jsonschema2.Schema, msg *reflect.Value) 
 		}
 	}
 	return false, nil
+}
+
+// isEmptySchema reports whether the schema accepts any value: true, or {} carrying nothing
+// but annotations and extensions such as tags.
+func isEmptySchema(s *jsonschema2.Schema) bool {
+	if s.Always != nil {
+		return *s.Always
+	}
+	return s.Format == "" && s.Ref == nil && s.RecursiveRef == nil && s.DynamicRef == nil &&
+		len(s.Types) == 0 && s.Constant == nil && s.Enum == nil && s.Not == nil &&
+		len(s.AllOf) == 0 && len(s.AnyOf) == 0 && len(s.OneOf) == 0 && s.If == nil &&
+		s.MinProperties == -1 && s.MaxProperties == -1 && len(s.Required) == 0 &&
+		len(s.Properties) == 0 && s.PropertyNames == nil && len(s.PatternProperties) == 0 &&
+		s.AdditionalProperties == nil && len(s.Dependencies) == 0 &&
+		len(s.DependentRequired) == 0 && len(s.DependentSchemas) == 0 &&
+		s.UnevaluatedProperties == nil &&
+		s.MinItems == -1 && s.MaxItems == -1 && !s.UniqueItems && s.Items == nil &&
+		s.AdditionalItems == nil && len(s.PrefixItems) == 0 && s.Items2020 == nil &&
+		s.Contains == nil && s.UnevaluatedItems == nil &&
+		s.MinLength == -1 && s.MaxLength == -1 && s.Pattern == nil &&
+		s.ContentEncoding == "" && s.ContentMediaType == "" && s.ContentSchema == nil &&
+		s.Minimum == nil && s.ExclusiveMinimum == nil && s.Maximum == nil &&
+		s.ExclusiveMaximum == nil && s.MultipleOf == nil
 }
 
 // isUntyped reports whether the schema accepts a value of any type to the walk: true, or a
