@@ -2709,6 +2709,7 @@ func TestJSONSchemaSerdeWithBackwardCompatibleFieldRemoval(t *testing.T) {
 // encryptJSON serializes message under an ENCRYPT rule for tag (none if empty), returning the
 // payload and a deserializer that reads it back.
 func encryptJSON(t *testing.T, schema string, tag string, message string) ([]byte, *Deserializer, error) {
+	serde.MaybeFail = serde.InitFailFunc(t)
 	var obj interface{}
 	serde.MaybeFail("message", json.Unmarshal([]byte(message), &obj))
 	return encryptJSONValue(t, schema, tag, obj)
