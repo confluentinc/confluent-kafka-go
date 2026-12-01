@@ -32,7 +32,7 @@ func transform(ctx serde.RuleContext, schema *jsonschema2.Schema, path string, m
 	}
 	fieldCtx := ctx.CurrentField()
 	if fieldCtx != nil {
-		fieldCtx.Type = getType(schema)
+		fieldCtx.Type = typeOf(schema, msg)
 	}
 	if len(schema.Types) > 1 {
 		// Narrow to the type the value actually matches, on a shallow copy: the compiled
@@ -48,7 +48,19 @@ func transform(ctx serde.RuleContext, schema *jsonschema2.Schema, path string, m
 	}
 	if len(schema.AllOf) > 0 || len(schema.AnyOf) > 0 || len(schema.OneOf) > 0 {
 		if len(schema.AllOf) > 0 {
+			// A conjunct that declares nothing to walk adds no constraint the walk can use, so
+			// it is skipped when another conjunct is concrete; otherwise it is walked.
+			typed := false
 			for _, subschema := range schema.AllOf {
+				if isConcrete(resolveRefs(subschema)) {
+					typed = true
+					break
+				}
+			}
+			for _, subschema := range schema.AllOf {
+				if typed && !isConcrete(resolveRefs(subschema)) {
+					continue
+				}
 				result, err := transform(ctx, subschema, path, msg, fieldTransform)
 				if err != nil {
 					return nil, err
@@ -71,10 +83,20 @@ func transform(ctx serde.RuleContext, schema *jsonschema2.Schema, path string, m
 				}
 			}
 		} else { // AnyOf
+			// A valid branch that is not concrete is skipped when another valid branch is, as
+			// the JVM client does; an explicit {} branch is still walked, and rejected by ENCRYPT.
+			typed, err := hasConcreteValidBranch(schema.AnyOf, msg)
+			if err != nil {
+				return nil, err
+			}
 			for _, subschema := range schema.AnyOf {
 				valid, err := validate(subschema, deref(msg))
 				if err != nil {
 					return nil, err
+				}
+				if valid && typed && !isConcrete(resolveRefs(subschema)) &&
+					!isEmptySchema(resolveRefs(subschema)) {
+					continue
 				}
 				if valid {
 					result, err := transform(ctx, subschema, path, msg, fieldTransform)
@@ -94,14 +116,8 @@ func transform(ctx serde.RuleContext, schema *jsonschema2.Schema, path string, m
 			}
 			msg = result
 		}
-		var itemSchema *jsonschema2.Schema
-		if isModernJSONSchema(schema.Draft) {
-			itemSchema = schema.Items2020
-		} else if sch, ok := schema.Items.(*jsonschema2.Schema); ok {
-			itemSchema = sch
-		}
-		if itemSchema != nil {
-			result, err := transformArray(ctx, msg, itemSchema, path, fieldTransform)
+		if hasItemSchema(schema) {
+			result, err := transformArray(ctx, msg, schema, path, fieldTransform)
 			if err != nil {
 				return nil, err
 			}
@@ -109,21 +125,25 @@ func transform(ctx serde.RuleContext, schema *jsonschema2.Schema, path string, m
 		}
 		return msg, nil
 	}
-	if isModernJSONSchema(schema.Draft) {
-		sch := schema.Items2020
-		if sch != nil {
-			return transformArray(ctx, msg, sch, path, fieldTransform)
+	if isTuple(schema) {
+		// A tuple is not walked: a rule gets it whole, typed as an array.
+		val := deref(msg)
+		if val.Kind() != reflect.Slice || val.Len() == 0 {
+			return msg, nil
 		}
-	} else {
-		sch, ok := schema.Items.(*jsonschema2.Schema)
-		if ok {
-			return transformArray(ctx, msg, sch, path, fieldTransform)
+		if fieldCtx != nil {
+			fieldCtx.Type = serde.TypeArray
 		}
+		return transformLeaf(ctx, fieldCtx, msg, fieldTransform)
+	}
+	// An array with no item schema is walked too, its elements untyped.
+	if hasItemSchema(schema) || getType(schema) == serde.TypeArray {
+		return transformArray(ctx, msg, schema, path, fieldTransform)
 	}
 	if schema.Ref != nil {
 		return transform(ctx, schema.Ref, path, msg, fieldTransform)
 	}
-	typ := getType(schema)
+	typ := typeOf(schema, msg)
 	switch typ {
 	case serde.TypeRecord:
 		val := deref(msg)
@@ -131,23 +151,44 @@ func transform(ctx serde.RuleContext, schema *jsonschema2.Schema, path string, m
 			return nil, fmt.Errorf("message of kind %s is not a struct or map", val.Kind())
 		}
 		return transformProperties(ctx, schema, path, msg, fieldTransform)
-	case serde.TypeEnum, serde.TypeString, serde.TypeInt, serde.TypeDouble, serde.TypeBoolean:
-		if fieldCtx != nil {
-			ruleTags := ctx.Rule.Tags
-			if len(ruleTags) == 0 || !disjoint(ruleTags, fieldCtx.Tags) {
-				val := deref(msg)
-				newVal, err := fieldTransform.Transform(ctx, *fieldCtx, val.Interface())
-				if err != nil {
-					return nil, err
-				}
-				result := reflect.ValueOf(newVal)
-				return &result, nil
-			}
+	case serde.TypeMap:
+		// No property is declared to walk, so a rule gets the object whole.
+		val := deref(msg)
+		if !val.IsValid() || (val.Kind() == reflect.Map && val.Len() == 0) {
+			return msg, nil
 		}
-		return msg, nil
+		return transformLeaf(ctx, fieldCtx, msg, fieldTransform)
+	case serde.TypeEnum, serde.TypeString, serde.TypeInt, serde.TypeDouble, serde.TypeBoolean:
+		return transformLeaf(ctx, fieldCtx, msg, fieldTransform)
+	// An untyped schema lands here, so an executor can reject it.
+	case serde.TypeAny:
+		if !deref(msg).IsValid() {
+			// A null variant has nothing to transform.
+			return msg, nil
+		}
+		return transformLeaf(ctx, fieldCtx, msg, fieldTransform)
 	default:
 		return msg, nil
 	}
+}
+
+// transformLeaf hands the value to the field transform when the field's tags match the rule.
+// The root message, which has no field context, is never handed over.
+func transformLeaf(ctx serde.RuleContext, fieldCtx *serde.FieldContext, msg *reflect.Value,
+	fieldTransform serde.FieldTransform) (*reflect.Value, error) {
+	if fieldCtx == nil {
+		return msg, nil
+	}
+	ruleTags := ctx.Rule.Tags
+	if len(ruleTags) != 0 && disjoint(ruleTags, fieldCtx.Tags) {
+		return msg, nil
+	}
+	newVal, err := fieldTransform.Transform(ctx, *fieldCtx, deref(msg).Interface())
+	if err != nil {
+		return nil, err
+	}
+	result := reflect.ValueOf(newVal)
+	return &result, nil
 }
 
 func fieldByNames(value *reflect.Value) map[string]*reflect.Value {
@@ -206,7 +247,7 @@ func transformField(ctx serde.RuleContext, path string, propName string, structF
 	propSchema *jsonschema2.Schema, fieldTransform serde.FieldTransform) error {
 	fullName := path + "." + propName
 	defer ctx.LeaveField()
-	ctx.EnterField(val.Interface(), fullName, propName, getType(propSchema), getInlineTags(propSchema), nil)
+	ctx.EnterField(val.Interface(), fullName, propName, typeOf(propSchema, structField), getInlineTags(propSchema), nil)
 	newVal, err := transform(ctx, propSchema, fullName, structField, fieldTransform)
 	if err != nil {
 		return err
@@ -239,9 +280,10 @@ func transformArray(ctx serde.RuleContext, msg *reflect.Value, sch *jsonschema2.
 	if val.Kind() != reflect.Slice {
 		return msg, nil
 	}
+	itemSchema := itemSchemaAt(sch)
 	for i := 0; i < val.Len(); i++ {
 		item := val.Index(i)
-		newVal, err := transform(ctx, sch, path, &item, fieldTransform)
+		newVal, err := transform(ctx, itemSchema, path, &item, fieldTransform)
 		if err != nil {
 			return nil, err
 		}
@@ -257,6 +299,9 @@ func isModernJSONSchema(draft *jsonschema2.Draft) bool {
 }
 
 func getType(schema *jsonschema2.Schema) serde.FieldType {
+	if isUntyped(schema) {
+		return serde.TypeAny
+	}
 	types := schema.Types
 	// An enumeration is typed by its values, and JSON Schema does not require it to declare a
 	// type as well - {"enum": ["a", "b"]} is the ordinary form. Checked before the typeless
@@ -300,6 +345,137 @@ func getType(schema *jsonschema2.Schema) serde.FieldType {
 	default:
 		return serde.TypeNull
 	}
+}
+
+// typeOf is getType, except that an untyped schema with a string keyword types a string value
+// as a string, as the JVM client does; any other value stays untyped.
+func typeOf(schema *jsonschema2.Schema, msg *reflect.Value) serde.FieldType {
+	typ := getType(schema)
+	if typ == serde.TypeAny && hasStringKeyword(schema) {
+		if val := deref(msg); val.IsValid() && val.Kind() == reflect.String {
+			return serde.TypeString
+		}
+	}
+	return typ
+}
+
+func hasStringKeyword(s *jsonschema2.Schema) bool {
+	return s.Always == nil && (s.MinLength != -1 || s.MaxLength != -1 || s.Pattern != nil || s.Format != "")
+}
+
+func hasConcreteValidBranch(branches []*jsonschema2.Schema, msg *reflect.Value) (bool, error) {
+	for _, branch := range branches {
+		if !isConcrete(resolveRefs(branch)) {
+			continue
+		}
+		valid, err := validate(branch, deref(msg))
+		if err != nil || valid {
+			return valid, err
+		}
+	}
+	return false, nil
+}
+
+// isEmptySchema reports whether the schema accepts any value: true, or {} carrying nothing
+// but annotations and extensions such as tags.
+func isEmptySchema(s *jsonschema2.Schema) bool {
+	if s.Always != nil {
+		return *s.Always
+	}
+	return s.Format == "" && s.Ref == nil && s.RecursiveRef == nil && s.DynamicRef == nil &&
+		len(s.Types) == 0 && s.Constant == nil && s.Enum == nil && s.Not == nil &&
+		len(s.AllOf) == 0 && len(s.AnyOf) == 0 && len(s.OneOf) == 0 && s.If == nil &&
+		s.MinProperties == -1 && s.MaxProperties == -1 && len(s.Required) == 0 &&
+		len(s.Properties) == 0 && s.PropertyNames == nil && len(s.PatternProperties) == 0 &&
+		s.AdditionalProperties == nil && len(s.Dependencies) == 0 &&
+		len(s.DependentRequired) == 0 && len(s.DependentSchemas) == 0 &&
+		s.UnevaluatedProperties == nil &&
+		s.MinItems == -1 && s.MaxItems == -1 && !s.UniqueItems && s.Items == nil &&
+		s.AdditionalItems == nil && len(s.PrefixItems) == 0 && s.Items2020 == nil &&
+		s.Contains == nil && s.UnevaluatedItems == nil &&
+		s.MinLength == -1 && s.MaxLength == -1 && s.Pattern == nil &&
+		s.ContentEncoding == "" && s.ContentMediaType == "" && s.ContentSchema == nil &&
+		s.Minimum == nil && s.ExclusiveMinimum == nil && s.Maximum == nil &&
+		s.ExclusiveMaximum == nil && s.MultipleOf == nil
+}
+
+// isUntyped reports whether the schema accepts a value of any type to the walk: true, or a
+// schema with no type and nothing the walk follows or types by. Value-only constraints such as
+// minLength or required do not give it a type.
+func isUntyped(s *jsonschema2.Schema) bool {
+	if s.Always != nil {
+		return *s.Always
+	}
+	return len(s.Types) == 0 && s.Ref == nil && len(s.AllOf) == 0 && len(s.AnyOf) == 0 &&
+		len(s.OneOf) == 0 && s.Not == nil && s.If == nil && s.Constant == nil && s.Enum == nil &&
+		len(s.Properties) == 0 && !hasItems(s)
+}
+
+// hasItems reports whether the schema declares an item schema, for all items or a tuple.
+// Only the fields of the schema's own draft are set, so they are read by presence.
+func hasItems(s *jsonschema2.Schema) bool {
+	return hasItemSchema(s) || isTuple(s)
+}
+
+// hasItemSchema reports whether the schema declares one schema for all of an array's items.
+func hasItemSchema(s *jsonschema2.Schema) bool {
+	if isTuple(s) {
+		return false
+	}
+	_, ok := s.Items.(*jsonschema2.Schema)
+	return s.Items2020 != nil || ok
+}
+
+// isTuple reports whether the schema is a tuple: prefixItems, or a draft-07 list of items.
+func isTuple(s *jsonschema2.Schema) bool {
+	_, list := s.Items.([]*jsonschema2.Schema)
+	return len(s.PrefixItems) > 0 || list
+}
+
+// itemSchemaAt returns the schema of an array's elements, or an untyped one when it declares
+// none. A tuple is never walked, so additionalItems is not consulted.
+func itemSchemaAt(s *jsonschema2.Schema) *jsonschema2.Schema {
+	if s.Items2020 != nil {
+		return s.Items2020
+	}
+	if items, ok := s.Items.(*jsonschema2.Schema); ok {
+		return items
+	}
+	return untypedSchema(s)
+}
+
+// untypedSchema is a true schema of the same draft, for an element no schema describes.
+func untypedSchema(s *jsonschema2.Schema) *jsonschema2.Schema {
+	always := true
+	return &jsonschema2.Schema{Draft: s.Draft, Always: &always, MinProperties: -1,
+		MaxProperties: -1, MinItems: -1, MaxItems: -1, MinContains: 1, MaxContains: -1,
+		MinLength: -1, MaxLength: -1}
+}
+
+// resolveRefs follows $ref until it reaches a schema that is not a reference, or a cycle.
+func resolveRefs(s *jsonschema2.Schema) *jsonschema2.Schema {
+	seen := make(map[*jsonschema2.Schema]bool)
+	for s.Ref != nil && !seen[s] {
+		seen[s] = true
+		s = s.Ref
+	}
+	return s
+}
+
+// isConcrete reports whether the transform walk transforms a value against this schema,
+// rather than passing over it as it does a not, conditional, false or untyped schema, or
+// having nothing in it to walk, as with an array with no items or an object with no properties.
+func isConcrete(s *jsonschema2.Schema) bool {
+	if s.Ref != nil || s.Always != nil || isUntyped(s) {
+		return false
+	}
+	if typ := getType(s); typ == serde.TypeMap || isTuple(s) ||
+		(typ == serde.TypeArray && !hasItemSchema(s)) {
+		return false
+	}
+	return len(s.Types) > 0 || len(s.Constant) > 0 || len(s.Enum) > 0 ||
+		len(s.Properties) > 0 || len(s.AllOf) > 0 || len(s.AnyOf) > 0 || len(s.OneOf) > 0 ||
+		hasItemSchema(s)
 }
 
 func getInlineTags(schema *jsonschema2.Schema) []string {

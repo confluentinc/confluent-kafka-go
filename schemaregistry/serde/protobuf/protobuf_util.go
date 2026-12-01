@@ -166,6 +166,9 @@ func transformFieldValue(ctx serde.RuleContext, fd protoreflect.FieldDescriptor,
 // transformMessage descends into a nested message with the given descriptor.
 func transformMessage(ctx serde.RuleContext, desc protoreflect.MessageDescriptor,
 	value protoreflect.Value, fieldTransform serde.FieldTransform) (protoreflect.Value, error) {
+	if string(desc.FullName()) == variantTypeName && isTaggedForRule(ctx) {
+		return transformVariant(ctx, value, fieldTransform)
+	}
 	transformed, err := transform(ctx, desc, value.Message().Interface(), fieldTransform)
 	if err != nil {
 		return value, err
@@ -173,6 +176,38 @@ func transformMessage(ctx serde.RuleContext, desc protoreflect.MessageDescriptor
 	newMessage, ok := transformed.(proto.Message)
 	if !ok {
 		return value, nil
+	}
+	return protoreflect.ValueOfMessage(newMessage.ProtoReflect()), nil
+}
+
+const variantTypeName = "confluent.type.Variant"
+
+// isTaggedForRule reports whether the rule has tags and the current field carries one.
+func isTaggedForRule(ctx serde.RuleContext) bool {
+	fieldCtx := ctx.CurrentField()
+	return fieldCtx != nil && len(ctx.Rule.Tags) > 0 && !disjoint(ctx.Rule.Tags, fieldCtx.Tags)
+}
+
+// transformVariant hands a variant whose tags match the rule to the field transform as one
+// record value. An untagged rule walks into its metadata and value instead, as the JVM client
+// does. A rule that skips records, as CEL_FIELD does, leaves a handed-over variant alone.
+func transformVariant(ctx serde.RuleContext, value protoreflect.Value,
+	fieldTransform serde.FieldTransform) (protoreflect.Value, error) {
+	fieldCtx := ctx.CurrentField()
+	// A map field's context is typed as the map; the value handed over is the record.
+	recordCtx := *fieldCtx
+	recordCtx.Type = serde.TypeRecord
+	newValue, err := fieldTransform.Transform(ctx, recordCtx, value.Message().Interface())
+	if err != nil {
+		return value, err
+	}
+	if ctx.Rule.Kind == "CONDITION" {
+		return value, nil
+	}
+	newMessage, ok := newValue.(proto.Message)
+	if !ok || newMessage.ProtoReflect().Descriptor().FullName() != value.Message().Descriptor().FullName() {
+		return value, fmt.Errorf("rule %s returned %T for a %s", ctx.Rule.Name, newValue,
+			variantTypeName)
 	}
 	return protoreflect.ValueOfMessage(newMessage.ProtoReflect()), nil
 }
