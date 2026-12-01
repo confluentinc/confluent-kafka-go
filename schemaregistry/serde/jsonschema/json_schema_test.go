@@ -3300,3 +3300,15 @@ func TestJSONSchemaSerdeEncryptionRefToEmptyInTaggedObjectNull(t *testing.T) {
 	assertEncryptedRoundTrip(t, schema, "PII",
 		`{"id": "1", "profile": {"name": "bob", "extra": null}}`, "")
 }
+
+// The node's own properties or items count only for a value they apply to, so here the
+// string-keyword part still types the string.
+func TestJSONSchemaSerdeEncryptionPropertiesBesideAllOfString(t *testing.T) {
+	assertProfileEncryptedOnce(t, `{"allOf": [{"minLength": 1}], `+
+		`"properties": {"x": {"type": "string"}}, "confluent:tags": ["PII"]}`)
+}
+
+func TestJSONSchemaSerdeEncryptionItemsBesideAnyOfString(t *testing.T) {
+	assertProfileEncryptedOnce(t, `{"anyOf": [{"minLength": 1}], `+
+		`"items": {"type": "string"}, "confluent:tags": ["PII"]}`)
+}

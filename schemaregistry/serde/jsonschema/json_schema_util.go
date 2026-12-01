@@ -47,8 +47,11 @@ func transform(ctx serde.RuleContext, schema *jsonschema2.Schema, path string, m
 		}
 	}
 	if len(schema.AllOf) > 0 || len(schema.AnyOf) > 0 || len(schema.OneOf) > 0 {
-		// The node's own items or properties, walked below, are concrete too.
-		ownTyped := hasItemSchema(schema) || len(schema.Properties) > 0
+		// The node's own items or properties, walked below, are concrete too, but only for a
+		// value they apply to: an array for items, an object for properties.
+		kind := deref(msg).Kind()
+		ownTyped := (hasItemSchema(schema) && kind == reflect.Slice) ||
+			(len(schema.Properties) > 0 && (kind == reflect.Map || kind == reflect.Struct))
 		if len(schema.AllOf) > 0 {
 			// A conjunct that declares nothing to walk is skipped when another is concrete, unless
 			// an explicit {} can be reached inside it; a direct {} only beside a concrete conjunct.
