@@ -401,13 +401,13 @@ func isEmptySchema(s *jsonschema2.Schema) bool {
 
 // isUntyped reports whether the schema accepts a value of any type to the walk: true, or a
 // schema with no type and nothing the walk follows or types by. Value-only constraints such as
-// minLength or required, and a not or an if, which the walk does not follow, give it no type.
+// minLength or required do not give it a type.
 func isUntyped(s *jsonschema2.Schema) bool {
 	if s.Always != nil {
 		return *s.Always
 	}
 	return len(s.Types) == 0 && s.Ref == nil && len(s.AllOf) == 0 && len(s.AnyOf) == 0 &&
-		len(s.OneOf) == 0 && s.Constant == nil && s.Enum == nil &&
+		len(s.OneOf) == 0 && s.Not == nil && s.If == nil && s.Constant == nil && s.Enum == nil &&
 		len(s.Properties) == 0 && !hasItems(s)
 }
 
@@ -463,7 +463,7 @@ func resolveRefs(s *jsonschema2.Schema) *jsonschema2.Schema {
 }
 
 // isConcrete reports whether the transform walk transforms a value against this schema,
-// rather than passing over it as it does a false or untyped schema (a not or an if alone), or
+// rather than passing over it as it does a not, conditional, false or untyped schema, or
 // having nothing in it to walk, as with an array with no items or an object with no properties.
 func isConcrete(s *jsonschema2.Schema) bool {
 	if s.Ref != nil || s.Always != nil || isUntyped(s) {

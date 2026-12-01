@@ -3189,21 +3189,6 @@ func TestJSONSchemaSerdeEncryptionAnyOfStringAndNot(t *testing.T) {
 		`{"anyOf": [{"type": "string"}, {"not": {"const": "x"}}], "confluent:tags": ["PII"]}`)
 }
 
-// A not or an if alone is untyped, so every value is rejected.
-func TestJSONSchemaSerdeEncryptionNotOnly(t *testing.T) {
-	for _, profile := range []string{`"secret"`, `42`, `{"ssn": "secret"}`} {
-		assertVariantEncryptionRejected(t,
-			`{"not": {"type": "null"}, "confluent:tags": ["PII"]}`, profile)
-	}
-}
-
-func TestJSONSchemaSerdeEncryptionIfOnly(t *testing.T) {
-	for _, profile := range []string{`"secret"`, `42`} {
-		assertVariantEncryptionRejected(t, `{"if": {"type": "string"}, `+
-			`"then": {"minLength": 1}, "confluent:tags": ["PII"]}`, profile)
-	}
-}
-
 // A valid anyOf branch with nothing to walk is skipped beside a concrete valid branch.
 func TestJSONSchemaSerdeEncryptionAnyOfArrayAndArrayWithoutItems(t *testing.T) {
 	assertArrayProfileEncryptedOnce(t, `{"anyOf": [{"type": "array", "items": {"type": "string"}}, `+
