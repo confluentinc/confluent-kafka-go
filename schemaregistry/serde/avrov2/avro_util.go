@@ -159,6 +159,27 @@ func transform(ctx serde.RuleContext, resolver *avro.TypeResolver, schema avro.S
 			// A null record has no fields to walk - the one place the reference guards a null.
 			return msg, nil
 		}
+		// A variant whose tags match the rule is one value to it, handed over whole and typed
+		// as a record. An untagged rule walks into its metadata and value, as the JVM client does.
+		if recordSchema.FullName() == variantTypeName && fieldCtx != nil &&
+			len(ctx.Rule.Tags) > 0 && !disjoint(ctx.Rule.Tags, fieldCtx.Tags) {
+			newVal, err := fieldTransform.Transform(ctx, *fieldCtx, val.Interface())
+			if err != nil {
+				return nil, err
+			}
+			result := reflect.ValueOf(newVal)
+			if !result.IsValid() {
+				return msg, nil
+			}
+			// A *Variant slot, such as an element of []*Variant, takes the replacement as a pointer.
+			if msg.Kind() == reflect.Pointer && result.Kind() != reflect.Pointer &&
+				result.Type().AssignableTo(msg.Type().Elem()) {
+				p := reflect.New(msg.Type().Elem())
+				p.Elem().Set(result)
+				return &p, nil
+			}
+			return &result, nil
+		}
 		if val.Kind() == reflect.Struct {
 			fieldByNames := fieldByNames(val)
 			for _, avroField := range recordSchema.Fields() {
@@ -245,6 +266,10 @@ func transform(ctx serde.RuleContext, resolver *avro.TypeResolver, schema avro.S
 		return msg, nil
 	}
 }
+
+// variantTypeName names the record a variant is. It is recognized by name, as the CEL rules
+// do: the Avro library does not keep a record's logicalType.
+const variantTypeName = "confluent.type.Variant"
 
 // avroSlot is this package's serde.AvroFieldSlot: the declared schema of the slot being walked,
 // behind an interface a rule executor can use without naming an Avro library. avrov2 and avrov3
