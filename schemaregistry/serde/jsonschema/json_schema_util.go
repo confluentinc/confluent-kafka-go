@@ -115,7 +115,7 @@ func transform(ctx serde.RuleContext, schema *jsonschema2.Schema, path string, m
 			}
 			msg = result
 		}
-		if hasItems(schema) {
+		if hasItemSchema(schema) {
 			result, err := transformArray(ctx, msg, schema, path, fieldTransform)
 			if err != nil {
 				return nil, err
@@ -124,8 +124,19 @@ func transform(ctx serde.RuleContext, schema *jsonschema2.Schema, path string, m
 		}
 		return msg, nil
 	}
+	if isTuple(schema) {
+		// A tuple is not walked: a rule gets it whole, typed as an array.
+		val := deref(msg)
+		if val.Kind() != reflect.Slice || val.Len() == 0 {
+			return msg, nil
+		}
+		if fieldCtx != nil {
+			fieldCtx.Type = serde.TypeArray
+		}
+		return transformLeaf(ctx, fieldCtx, msg, fieldTransform)
+	}
 	// An array with no item schema is walked too, its elements untyped.
-	if hasItems(schema) || getType(schema) == serde.TypeArray {
+	if hasItemSchema(schema) || getType(schema) == serde.TypeArray {
 		return transformArray(ctx, msg, schema, path, fieldTransform)
 	}
 	if schema.Ref != nil {
@@ -268,9 +279,10 @@ func transformArray(ctx serde.RuleContext, msg *reflect.Value, sch *jsonschema2.
 	if val.Kind() != reflect.Slice {
 		return msg, nil
 	}
+	itemSchema := itemSchemaAt(sch)
 	for i := 0; i < val.Len(); i++ {
 		item := val.Index(i)
-		newVal, err := transform(ctx, itemSchemaAt(sch, i), path, &item, fieldTransform)
+		newVal, err := transform(ctx, itemSchema, path, &item, fieldTransform)
 		if err != nil {
 			return nil, err
 		}
@@ -378,31 +390,32 @@ func isUntyped(s *jsonschema2.Schema) bool {
 // hasItems reports whether the schema declares an item schema, for all items or a tuple.
 // Only the fields of the schema's own draft are set, so they are read by presence.
 func hasItems(s *jsonschema2.Schema) bool {
-	return s.Items2020 != nil || len(s.PrefixItems) > 0 || s.Items != nil
+	return hasItemSchema(s) || isTuple(s)
 }
 
-// itemSchemaAt returns the schema of element i of an array: the one for all items, else the
-// tuple's, else the one for additional items. An element with none of them is untyped.
-func itemSchemaAt(s *jsonschema2.Schema, i int) *jsonschema2.Schema {
-	if s.Items2020 != nil || len(s.PrefixItems) > 0 {
-		if i < len(s.PrefixItems) {
-			return s.PrefixItems[i]
-		}
-		if s.Items2020 != nil {
-			return s.Items2020
-		}
-		return untypedSchema(s)
+// hasItemSchema reports whether the schema declares one schema for all of an array's items.
+func hasItemSchema(s *jsonschema2.Schema) bool {
+	if isTuple(s) {
+		return false
 	}
-	switch items := s.Items.(type) {
-	case *jsonschema2.Schema:
+	_, ok := s.Items.(*jsonschema2.Schema)
+	return s.Items2020 != nil || ok
+}
+
+// isTuple reports whether the schema is a tuple: prefixItems, or a draft-07 list of items.
+func isTuple(s *jsonschema2.Schema) bool {
+	_, list := s.Items.([]*jsonschema2.Schema)
+	return len(s.PrefixItems) > 0 || list
+}
+
+// itemSchemaAt returns the schema of an array's elements, or an untyped one when it declares
+// none. A tuple is never walked, so additionalItems is not consulted.
+func itemSchemaAt(s *jsonschema2.Schema) *jsonschema2.Schema {
+	if s.Items2020 != nil {
+		return s.Items2020
+	}
+	if items, ok := s.Items.(*jsonschema2.Schema); ok {
 		return items
-	case []*jsonschema2.Schema:
-		if i < len(items) {
-			return items[i]
-		}
-		if additional, ok := s.AdditionalItems.(*jsonschema2.Schema); ok {
-			return additional
-		}
 	}
 	return untypedSchema(s)
 }
@@ -432,12 +445,13 @@ func isConcrete(s *jsonschema2.Schema) bool {
 	if s.Ref != nil || s.Always != nil || isUntyped(s) {
 		return false
 	}
-	if typ := getType(s); typ == serde.TypeMap || (typ == serde.TypeArray && !hasItems(s)) {
+	if typ := getType(s); typ == serde.TypeMap || isTuple(s) ||
+		(typ == serde.TypeArray && !hasItemSchema(s)) {
 		return false
 	}
 	return len(s.Types) > 0 || len(s.Constant) > 0 || len(s.Enum) > 0 ||
 		len(s.Properties) > 0 || len(s.AllOf) > 0 || len(s.AnyOf) > 0 || len(s.OneOf) > 0 ||
-		hasItems(s)
+		hasItemSchema(s)
 }
 
 func getInlineTags(schema *jsonschema2.Schema) []string {

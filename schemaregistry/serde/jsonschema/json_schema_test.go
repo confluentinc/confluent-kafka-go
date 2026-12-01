@@ -3093,27 +3093,37 @@ const tupleSchema = `{"$schema": "http://json-schema.org/draft-07/schema#", "typ
 	`"properties": {"id": {"type": "string"}, "profile": {"type": "array", ` +
 	`"items": [{"type": "string"}], "confluent:tags": ["PII"]}}}`
 
+// A tuple is not walked: a tagged one is handed to the rule whole, as an array.
 func TestJSONSchemaSerdeEncryptionTuple(t *testing.T) {
-	assertEncryptedRoundTrip(t, tupleSchema, "PII", `{"id": "1", "profile": ["secret"]}`, "secret")
+	_, _, err := encryptJSON(t, tupleSchema, "PII", `{"id": "1", "profile": ["secret"]}`)
+	assertTypeNotSupported(t, err, "ARRAY")
 }
 
-// An element past the tuple, with no additionalItems schema, is untyped.
-func TestJSONSchemaSerdeEncryptionTuplePastItems(t *testing.T) {
-	_, _, err := encryptJSON(t, tupleSchema, "PII", `{"id": "1", "profile": ["secret", 42]}`)
-	assertAnyNotSupported(t, err)
+func TestJSONSchemaSerdeEncryptionEmptyTuple(t *testing.T) {
+	assertEncryptedRoundTrip(t, tupleSchema, "PII", `{"id": "1", "profile": []}`, "")
 }
 
 func TestJSONSchemaSerdeEncryptionPrefixItems(t *testing.T) {
-	assertEncryptedRoundTrip(t,
-		variantSchema(`{"type": "array", "prefixItems": [{"type": "string"}], "confluent:tags": ["PII"]}`),
-		"PII", `{"id": "1", "profile": ["secret"]}`, "secret")
-}
-
-func TestJSONSchemaSerdeEncryptionPrefixItemsPastItems(t *testing.T) {
 	_, _, err := encryptJSON(t,
 		variantSchema(`{"type": "array", "prefixItems": [{"type": "string"}], "confluent:tags": ["PII"]}`),
-		"PII", `{"id": "1", "profile": ["secret", 42]}`)
-	assertAnyNotSupported(t, err)
+		"PII", `{"id": "1", "profile": ["secret"]}`)
+	assertTypeNotSupported(t, err, "ARRAY")
+}
+
+// An untagged tuple is written and read back exactly as given.
+func TestJSONSchemaSerdeEncryptionUntaggedTuple(t *testing.T) {
+	schema := `{"$schema": "http://json-schema.org/draft-07/schema#", "type": "object", ` +
+		`"properties": {"id": {"type": "string"}, "profile": {"type": "array", "items": [` +
+		`{"type": "array", "items": {"type": "string"}}, {}, ` +
+		`{"type": "object", "properties": {"k": {"type": "number"}}}]}}}`
+	message := `{"id": "1", "profile": [["a", "b"], null, {"k": 1}]}`
+	payload, _, err := encryptJSON(t, schema, "PII", message)
+	serde.MaybeFail("serialization", err)
+	var written, expected map[string]interface{}
+	serde.MaybeFail("payload", json.Unmarshal(payload[5:], &written))
+	serde.MaybeFail("message", json.Unmarshal([]byte(message), &expected))
+	serde.MaybeFail("written", nil, serde.Expect(written, expected))
+	assertEncryptedRoundTrip(t, schema, "PII", message, "")
 }
 
 // An object with no declared properties is handed to the rule whole.
