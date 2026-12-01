@@ -3282,3 +3282,21 @@ func TestJSONSchemaSerdeEncryptionItemsBesideAllOfEmpty(t *testing.T) {
 	assertVariantEncryptionRejected(t, `{"type": "array", "items": {"type": "string"}, `+
 		`"allOf": [{}], "confluent:tags": ["PII"]}`, `["secret"]`)
 }
+
+// A $ref-to-{} child of a tagged object takes the object's tags, like a plain {} child.
+func TestJSONSchemaSerdeEncryptionRefToEmptyInTaggedObject(t *testing.T) {
+	schema := `{"type": "object", "definitions": {"Any": {}}, "properties": {"id": {"type": "string"}, ` +
+		`"profile": {"type": "object", "confluent:tags": ["PII"], "properties": ` +
+		`{"name": {"type": "string"}, "extra": {"$ref": "#/definitions/Any"}}}}}`
+	_, _, err := encryptJSON(t, schema, "PII",
+		`{"id": "1", "profile": {"name": "bob", "extra": {"ssn": "123-45-6789"}}}`)
+	assertAnyNotSupported(t, err)
+}
+
+func TestJSONSchemaSerdeEncryptionRefToEmptyInTaggedObjectNull(t *testing.T) {
+	schema := `{"type": "object", "definitions": {"Any": {}}, "properties": {"id": {"type": "string"}, ` +
+		`"profile": {"type": "object", "confluent:tags": ["PII"], "properties": ` +
+		`{"name": {"type": "string"}, "extra": {"$ref": "#/definitions/Any"}}}}}`
+	assertEncryptedRoundTrip(t, schema, "PII",
+		`{"id": "1", "profile": {"name": "bob", "extra": null}}`, "")
+}

@@ -256,7 +256,12 @@ func transformField(ctx serde.RuleContext, path string, propName string, structF
 	propSchema *jsonschema2.Schema, fieldTransform serde.FieldTransform) error {
 	fullName := path + "." + propName
 	defer ctx.LeaveField()
-	ctx.EnterField(val.Interface(), fullName, propName, typeOf(propSchema, structField), getInlineTags(propSchema), nil)
+	typ := typeOf(propSchema, structField)
+	if propSchema.Ref != nil && isEmptySchema(resolveRefs(propSchema)) {
+		// A $ref to {} is entered as ANY, so like a plain {} it can take the enclosing tags.
+		typ = serde.TypeAny
+	}
+	ctx.EnterField(val.Interface(), fullName, propName, typ, getInlineTags(propSchema), nil)
 	newVal, err := transform(ctx, propSchema, fullName, structField, fieldTransform)
 	if err != nil {
 		return err
