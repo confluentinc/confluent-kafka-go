@@ -148,8 +148,9 @@ func transform(ctx serde.RuleContext, schema *jsonschema2.Schema, path string, m
 		}
 		return transformLeaf(ctx, fieldCtx, msg, fieldTransform)
 	}
-	// An array with no item schema is walked too, its elements untyped.
-	if hasItemSchema(schema) || getType(schema) == serde.TypeArray {
+	// An array with no item schema is walked too, its elements untyped, unless a $ref beside
+	// the type, followed below, may declare its items.
+	if hasItemSchema(schema) || (getType(schema) == serde.TypeArray && schema.Ref == nil) {
 		return transformArray(ctx, msg, schema, path, fieldTransform)
 	}
 	if schema.Ref != nil {

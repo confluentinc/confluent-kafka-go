@@ -3312,3 +3312,12 @@ func TestJSONSchemaSerdeEncryptionItemsBesideAnyOfString(t *testing.T) {
 	assertProfileEncryptedOnce(t, `{"anyOf": [{"minLength": 1}], `+
 		`"items": {"type": "string"}, "confluent:tags": ["PII"]}`)
 }
+
+// A $ref beside "type": "array" is followed before the array is taken to have no items.
+func TestJSONSchemaSerdeEncryptionArrayTypeBesideRef(t *testing.T) {
+	schema := `{"$schema": "https://json-schema.org/draft/2020-12/schema", "type": "object", ` +
+		`"$defs": {"strings": {"type": "array", "items": {"type": "string"}}}, ` +
+		`"properties": {"id": {"type": "string"}, "profile": {"type": "array", ` +
+		`"$ref": "#/$defs/strings", "confluent:tags": ["PII"]}}}`
+	assertEncryptedRoundTrip(t, schema, "PII", `{"id": "1", "profile": ["secret"]}`, "secret")
+}
