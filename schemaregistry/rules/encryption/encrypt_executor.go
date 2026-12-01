@@ -565,7 +565,8 @@ func (f *ExecutorTransform) Transform(ctx serde.RuleContext, fieldType serde.Fie
 	case schemaregistry.Write:
 		plaintext := toBytes(fieldType, fieldValue)
 		if plaintext == nil {
-			return nil, fmt.Errorf("type '%v' not supported for encryption", fieldType)
+			return nil, fmt.Errorf("type '%v' not supported for encryption",
+				serde.FieldTypeName(fieldType))
 		}
 		var version *int
 		if f.isDekRotated() {
