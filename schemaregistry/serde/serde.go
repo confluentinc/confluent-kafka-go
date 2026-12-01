@@ -331,6 +331,14 @@ func (r *RuleContext) EnterField(containingMessage interface{}, fullName string,
 	for k, v := range r.GetTags(fullName) {
 		allTags[k] = v
 	}
+	// A variant is one value, so when its own tags miss the rule it takes the enclosing
+	// field's tags, as the JVM client does; other types keep only their own.
+	if parent := r.CurrentField(); fieldType == TypeAny && parent != nil && r.Rule != nil &&
+		len(r.Rule.Tags) > 0 && !matchesAnyTag(r.Rule.Tags, allTags) {
+		for k, v := range parent.Tags {
+			allTags[k] = v
+		}
+	}
 	fieldContext := FieldContext{
 		ContainingMessage: containingMessage,
 		FullName:          fullName,
@@ -341,6 +349,15 @@ func (r *RuleContext) EnterField(containingMessage interface{}, fullName string,
 	}
 	r.fieldContexts = append(r.fieldContexts, fieldContext)
 	return fieldContext, true
+}
+
+func matchesAnyTag(ruleTags []string, tags map[string]bool) bool {
+	for _, t := range ruleTags {
+		if tags[t] {
+			return true
+		}
+	}
+	return false
 }
 
 // GetTags returns tags for a full name
@@ -490,6 +507,8 @@ const (
 	TypeBoolean = 13
 	// TypeNull represents a null
 	TypeNull = 14
+	// TypeAny represents a value of any type (a variant), such as a JSON Schema {}
+	TypeAny = 15
 )
 
 // IsPrimitive returns true if the field is a primitive
@@ -501,7 +520,12 @@ func (f *FieldContext) IsPrimitive() bool {
 
 // TypeName returns the type name
 func (f *FieldContext) TypeName() string {
-	switch f.Type {
+	return FieldTypeName(f.Type)
+}
+
+// FieldTypeName returns the name of a field type
+func FieldTypeName(t FieldType) string {
+	switch t {
 	case TypeRecord:
 		return "RECORD"
 	case TypeEnum:
@@ -530,6 +554,8 @@ func (f *FieldContext) TypeName() string {
 		return "BOOLEAN"
 	case TypeNull:
 		return "NULL"
+	case TypeAny:
+		return "ANY"
 	}
 	return ""
 }
