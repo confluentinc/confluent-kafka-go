@@ -83,10 +83,19 @@ func transform(ctx serde.RuleContext, schema *jsonschema2.Schema, path string, m
 				}
 			}
 		} else { // AnyOf
+			// A valid branch untyped for this value is skipped when another valid branch is
+			// concrete, as the JVM client does.
+			typed, err := hasConcreteValidBranch(schema.AnyOf, msg)
+			if err != nil {
+				return nil, err
+			}
 			for _, subschema := range schema.AnyOf {
 				valid, err := validate(subschema, deref(msg))
 				if err != nil {
 					return nil, err
+				}
+				if valid && typed && typeOf(resolveRefs(subschema), msg) == serde.TypeAny {
+					continue
 				}
 				if valid {
 					result, err := transform(ctx, subschema, path, msg, fieldTransform)
@@ -341,15 +350,28 @@ func hasStringKeyword(s *jsonschema2.Schema) bool {
 	return s.Always == nil && (s.MinLength != -1 || s.MaxLength != -1 || s.Pattern != nil || s.Format != "")
 }
 
+func hasConcreteValidBranch(branches []*jsonschema2.Schema, msg *reflect.Value) (bool, error) {
+	for _, branch := range branches {
+		if !isConcrete(resolveRefs(branch)) {
+			continue
+		}
+		valid, err := validate(branch, deref(msg))
+		if err != nil || valid {
+			return valid, err
+		}
+	}
+	return false, nil
+}
+
 // isUntyped reports whether the schema accepts a value of any type to the walk: true, or a
 // schema with no type and nothing the walk follows or types by. Value-only constraints such as
-// minLength or required do not give it a type.
+// minLength or required, and a not or an if, which the walk does not follow, give it no type.
 func isUntyped(s *jsonschema2.Schema) bool {
 	if s.Always != nil {
 		return *s.Always
 	}
 	return len(s.Types) == 0 && s.Ref == nil && len(s.AllOf) == 0 && len(s.AnyOf) == 0 &&
-		len(s.OneOf) == 0 && s.Not == nil && s.If == nil && s.Constant == nil && s.Enum == nil &&
+		len(s.OneOf) == 0 && s.Constant == nil && s.Enum == nil &&
 		len(s.Properties) == 0 && !hasItems(s)
 }
 
@@ -404,7 +426,7 @@ func resolveRefs(s *jsonschema2.Schema) *jsonschema2.Schema {
 }
 
 // isConcrete reports whether the transform walk transforms a value against this schema,
-// rather than passing over it as it does a not, conditional, false or untyped schema, or
+// rather than passing over it as it does a false or untyped schema (a not or an if alone), or
 // having nothing in it to walk, as with an array with no items or an object with no properties.
 func isConcrete(s *jsonschema2.Schema) bool {
 	if s.Ref != nil || s.Always != nil || isUntyped(s) {

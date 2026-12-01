@@ -3151,3 +3151,45 @@ func TestJSONSchemaSerdeEncryptionAllOfRefAndRequired(t *testing.T) {
 	assertEncryptedRoundTrip(t, schema, "PII", `{"id": "1", "profile": {"street": "secret"}}`,
 		"secret")
 }
+
+// A not or an if beside a type, or in a combined schema next to a concrete branch, does not
+// change how the string is encrypted.
+func TestJSONSchemaSerdeEncryptionStringWithNot(t *testing.T) {
+	assertProfileEncryptedOnce(t, `{"type": "string", "not": {"const": "x"}, "confluent:tags": ["PII"]}`)
+}
+
+func TestJSONSchemaSerdeEncryptionStringWithIf(t *testing.T) {
+	assertProfileEncryptedOnce(t, `{"type": "string", "if": {"minLength": 1}, `+
+		`"then": {"maxLength": 100}, "confluent:tags": ["PII"]}`)
+}
+
+func TestJSONSchemaSerdeEncryptionAllOfStringAndNot(t *testing.T) {
+	assertProfileEncryptedOnce(t,
+		`{"allOf": [{"type": "string"}, {"not": {"const": "x"}}], "confluent:tags": ["PII"]}`)
+}
+
+func TestJSONSchemaSerdeEncryptionAnyOfStringAndNotString(t *testing.T) {
+	assertProfileEncryptedOnce(t,
+		`{"anyOf": [{"type": "string"}, {"not": {"type": "string"}}], "confluent:tags": ["PII"]}`)
+}
+
+// Both branches are valid; the untyped one is skipped beside the concrete one.
+func TestJSONSchemaSerdeEncryptionAnyOfStringAndNot(t *testing.T) {
+	assertProfileEncryptedOnce(t,
+		`{"anyOf": [{"type": "string"}, {"not": {"const": "x"}}], "confluent:tags": ["PII"]}`)
+}
+
+// A not or an if alone is untyped, so every value is rejected.
+func TestJSONSchemaSerdeEncryptionNotOnly(t *testing.T) {
+	for _, profile := range []string{`"secret"`, `42`, `{"ssn": "secret"}`} {
+		assertVariantEncryptionRejected(t,
+			`{"not": {"type": "null"}, "confluent:tags": ["PII"]}`, profile)
+	}
+}
+
+func TestJSONSchemaSerdeEncryptionIfOnly(t *testing.T) {
+	for _, profile := range []string{`"secret"`, `42`} {
+		assertVariantEncryptionRejected(t, `{"if": {"type": "string"}, `+
+			`"then": {"minLength": 1}, "confluent:tags": ["PII"]}`, profile)
+	}
+}
