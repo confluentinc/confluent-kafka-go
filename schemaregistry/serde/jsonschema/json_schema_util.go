@@ -30,6 +30,10 @@ func transform(ctx serde.RuleContext, schema *jsonschema2.Schema, path string, m
 	if msg == nil || (msg.Kind() == reflect.Pointer && msg.IsNil()) || schema == nil {
 		return msg, nil
 	}
+	// A nil map or slice marshals to null, so it passes as a null does.
+	if val := deref(msg); (val.Kind() == reflect.Map || val.Kind() == reflect.Slice) && val.IsNil() {
+		return msg, nil
+	}
 	fieldCtx := ctx.CurrentField()
 	if fieldCtx != nil {
 		fieldCtx.Type = typeOf(schema, msg)

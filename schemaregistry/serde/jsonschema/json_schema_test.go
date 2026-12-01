@@ -2709,6 +2709,13 @@ func TestJSONSchemaSerdeWithBackwardCompatibleFieldRemoval(t *testing.T) {
 // encryptJSON serializes message under an ENCRYPT rule for tag (none if empty), returning the
 // payload and a deserializer that reads it back.
 func encryptJSON(t *testing.T, schema string, tag string, message string) ([]byte, *Deserializer, error) {
+	var obj interface{}
+	serde.MaybeFail("message", json.Unmarshal([]byte(message), &obj))
+	return encryptJSONValue(t, schema, tag, obj)
+}
+
+// encryptJSONValue is encryptJSON for a Go value rather than JSON text.
+func encryptJSONValue(t *testing.T, schema string, tag string, obj interface{}) ([]byte, *Deserializer, error) {
 	serde.MaybeFail = serde.InitFailFunc(t)
 	var err error
 
@@ -2759,8 +2766,6 @@ func encryptJSON(t *testing.T, schema string, tag string, message string) ([]byt
 		t.Errorf("Expected valid schema id, found %d", id)
 	}
 
-	var obj interface{}
-	serde.MaybeFail("message", json.Unmarshal([]byte(message), &obj))
 	payload, err := ser.Serialize("topic1", &obj)
 
 	deserConfig := NewDeserializerConfig()
@@ -3320,4 +3325,24 @@ func TestJSONSchemaSerdeEncryptionArrayTypeBesideRef(t *testing.T) {
 		`"properties": {"id": {"type": "string"}, "profile": {"type": "array", ` +
 		`"$ref": "#/$defs/strings", "confluent:tags": ["PII"]}}}`
 	assertEncryptedRoundTrip(t, schema, "PII", `{"id": "1", "profile": ["secret"]}`, "secret")
+}
+
+// A nil map or slice marshals to null, so it passes as a null does.
+func TestJSONSchemaSerdeEncryptionNilMapAndSlice(t *testing.T) {
+	for _, c := range []struct {
+		profileSchema string
+		value         interface{}
+	}{
+		{`{"type": "object", "confluent:tags": ["PII"]}`, map[string]interface{}(nil)},
+		{`{"type": "array", "confluent:tags": ["PII"]}`, []interface{}(nil)},
+		{`{"confluent:tags": ["PII"]}`, map[string]interface{}(nil)},
+		{`{"confluent:tags": ["PII"]}`, []interface{}(nil)},
+	} {
+		payload, _, err := encryptJSONValue(t, variantSchema(c.profileSchema), "PII",
+			map[string]interface{}{"id": "1", "profile": c.value})
+		serde.MaybeFail("serialization", err)
+		if got := string(payload[5:]); got != `{"id":"1","profile":null}` {
+			t.Errorf("%s: expected a null profile, got %s", c.profileSchema, got)
+		}
+	}
 }
