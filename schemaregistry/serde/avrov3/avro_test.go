@@ -4028,3 +4028,25 @@ func TestAvroSerdeCELFieldUntaggedReachesVariantBytes(t *testing.T) {
 	}}
 	serde.MaybeFail("round trip", nil, serde.Expect(newobj, expected))
 }
+
+type variantPointerContainers struct {
+	Items  []*avroVariant          `avro:"items"`
+	ByName map[string]*avroVariant `avro:"byName"`
+}
+
+// Pointer elements and map values keep their pointer shape when replaced.
+func TestAvroSerdeEncryptionVariantPointerContainers(t *testing.T) {
+	item, value := ssnStructVariant(t), ssnStructVariant(t)
+	obj := variantPointerContainers{
+		Items:  []*avroVariant{&item},
+		ByName: map[string]*avroVariant{"a": &value},
+	}
+	var newobj variantPointerContainers
+	encryptVariantInto(t, variantContainersSchema, []string{"PII"}, &obj, &newobj)
+	expectedItem, expectedValue := ssnStructVariant(t), ssnStructVariant(t)
+	expected := variantPointerContainers{
+		Items:  []*avroVariant{&expectedItem},
+		ByName: map[string]*avroVariant{"a": &expectedValue},
+	}
+	serde.MaybeFail("round trip", nil, serde.Expect(newobj, expected))
+}

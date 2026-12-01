@@ -171,6 +171,13 @@ func transform(ctx serde.RuleContext, resolver *avro.TypeResolver, schema avro.S
 			if !result.IsValid() {
 				return msg, nil
 			}
+			// A *Variant slot, such as an element of []*Variant, takes the replacement as a pointer.
+			if msg.Kind() == reflect.Pointer && result.Kind() != reflect.Pointer &&
+				result.Type().AssignableTo(msg.Type().Elem()) {
+				p := reflect.New(msg.Type().Elem())
+				p.Elem().Set(result)
+				return &p, nil
+			}
 			return &result, nil
 		}
 		if val.Kind() == reflect.Struct {
