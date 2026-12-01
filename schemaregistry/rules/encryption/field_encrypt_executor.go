@@ -17,9 +17,16 @@
 package encryption
 
 import (
+	"fmt"
+	"reflect"
+
 	"github.com/confluentinc/confluent-kafka-go/v2/schemaregistry"
 	"github.com/confluentinc/confluent-kafka-go/v2/schemaregistry/serde"
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/reflect/protoreflect"
 )
+
+const variantTypeName = "confluent.type.Variant"
 
 // RegisterFieldExecutorWithClock registers the encryption rule executor with a given clock
 func RegisterFieldExecutorWithClock(c Clock) *FieldEncryptionExecutor {
@@ -82,5 +89,121 @@ type FieldEncryptionExecutorTransform struct {
 
 // Transform transforms the field value using the rule
 func (f *FieldEncryptionExecutorTransform) Transform(ctx serde.RuleContext, fieldCtx serde.FieldContext, fieldValue interface{}) (interface{}, error) {
+	if fieldCtx.Type == serde.TypeRecord && fieldValue != nil {
+		if result, ok, err := f.transformVariant(ctx, fieldValue); ok {
+			return result, err
+		}
+	}
 	return f.ExecutorTransform.Transform(ctx, fieldCtx.Type, fieldValue)
+}
+
+// transformVariant encrypts or decrypts a variant's metadata and value as two bytes fields
+// and rebuilds the variant in the shape it came in. ok is false for any other value.
+func (f *FieldEncryptionExecutorTransform) transformVariant(ctx serde.RuleContext,
+	fieldValue interface{}) (result interface{}, ok bool, err error) {
+	switch v := fieldValue.(type) {
+	case proto.Message:
+		m := v.ProtoReflect()
+		desc := m.Descriptor()
+		if string(desc.FullName()) != variantTypeName {
+			return nil, false, nil
+		}
+		mdFd, valFd := desc.Fields().ByName("metadata"), desc.Fields().ByName("value")
+		if mdFd == nil || valFd == nil || mdFd.Kind() != protoreflect.BytesKind ||
+			valFd.Kind() != protoreflect.BytesKind {
+			return nil, false, nil
+		}
+		md, val, err := f.transformVariantParts(ctx, m.Get(mdFd).Bytes(), m.Get(valFd).Bytes())
+		if err != nil {
+			return nil, true, err
+		}
+		out := proto.Clone(v).ProtoReflect()
+		out.Set(mdFd, protoreflect.ValueOfBytes(md))
+		out.Set(valFd, protoreflect.ValueOfBytes(val))
+		return out.Interface(), true, nil
+	case map[string]interface{}:
+		mdIn, mdOk := v["metadata"].([]byte)
+		valIn, valOk := v["value"].([]byte)
+		if !mdOk || !valOk {
+			return nil, false, nil
+		}
+		md, val, err := f.transformVariantParts(ctx, mdIn, valIn)
+		if err != nil {
+			return nil, true, err
+		}
+		out := make(map[string]interface{}, len(v))
+		for k, e := range v {
+			out[k] = e
+		}
+		out["metadata"] = md
+		out["value"] = val
+		return out, true, nil
+	}
+	rv := reflect.ValueOf(fieldValue)
+	if rv.Kind() != reflect.Struct {
+		return nil, false, nil
+	}
+	// A struct, as an Avro serde decodes into: fields named by their avro tag.
+	out := reflect.New(rv.Type()).Elem()
+	out.Set(rv)
+	mdField, valField := variantStructField(out, "metadata"), variantStructField(out, "value")
+	if !mdField.IsValid() || !valField.IsValid() {
+		return nil, false, nil
+	}
+	md, val, err := f.transformVariantParts(ctx, mdField.Bytes(), valField.Bytes())
+	if err != nil {
+		return nil, true, err
+	}
+	mdField.SetBytes(md)
+	valField.SetBytes(val)
+	return out.Interface(), true, nil
+}
+
+// variantStructField returns the settable []byte field with the given avro name, or the
+// invalid Value.
+func variantStructField(v reflect.Value, name string) reflect.Value {
+	for i := 0; i < v.NumField(); i++ {
+		structField := v.Type().Field(i)
+		fieldName := structField.Name
+		if tag, ok := structField.Tag.Lookup("avro"); ok {
+			fieldName = tag
+		}
+		field := v.Field(i)
+		if fieldName == name && field.CanSet() && field.Kind() == reflect.Slice &&
+			field.Type().Elem().Kind() == reflect.Uint8 {
+			return field
+		}
+	}
+	return reflect.Value{}
+}
+
+// transformVariantParts transforms a variant's metadata and value each as a bytes field.
+func (f *FieldEncryptionExecutorTransform) transformVariantParts(ctx serde.RuleContext,
+	metadata []byte, value []byte) ([]byte, []byte, error) {
+	md, err := f.transformBytes(ctx, metadata)
+	if err != nil {
+		return nil, nil, err
+	}
+	val, err := f.transformBytes(ctx, value)
+	if err != nil {
+		return nil, nil, err
+	}
+	return md, val, nil
+}
+
+func (f *FieldEncryptionExecutorTransform) transformBytes(ctx serde.RuleContext,
+	b []byte) ([]byte, error) {
+	if b == nil {
+		// Empty bytes are encrypted too, so a reader always finds ciphertext.
+		b = []byte{}
+	}
+	result, err := f.ExecutorTransform.Transform(ctx, serde.TypeBytes, b)
+	if err != nil {
+		return nil, err
+	}
+	out, ok := result.([]byte)
+	if !ok {
+		return nil, fmt.Errorf("expected bytes, got %T", result)
+	}
+	return out, nil
 }
