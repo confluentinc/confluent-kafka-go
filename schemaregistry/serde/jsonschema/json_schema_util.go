@@ -48,8 +48,8 @@ func transform(ctx serde.RuleContext, schema *jsonschema2.Schema, path string, m
 	}
 	if len(schema.AllOf) > 0 || len(schema.AnyOf) > 0 || len(schema.OneOf) > 0 {
 		if len(schema.AllOf) > 0 {
-			// A conjunct that declares nothing to walk adds no constraint the walk can use, so
-			// it is skipped when another conjunct is concrete; otherwise it is walked.
+			// A conjunct that declares nothing to walk is skipped when another is concrete, unless
+			// an explicit {} can be reached inside it; a direct {} conjunct is still skipped.
 			typed := false
 			for _, subschema := range schema.AllOf {
 				if isConcrete(resolveRefs(subschema)) {
@@ -58,7 +58,8 @@ func transform(ctx serde.RuleContext, schema *jsonschema2.Schema, path string, m
 				}
 			}
 			for _, subschema := range schema.AllOf {
-				if typed && !isConcrete(resolveRefs(subschema)) {
+				if r := resolveRefs(subschema); typed && !isConcrete(r) &&
+					(isEmptySchema(r) || !reachesEmptySchema(r)) {
 					continue
 				}
 				result, err := transform(ctx, subschema, path, msg, fieldTransform)
@@ -84,7 +85,7 @@ func transform(ctx serde.RuleContext, schema *jsonschema2.Schema, path string, m
 			}
 		} else { // AnyOf
 			// A valid branch that is not concrete is skipped when another valid branch is, as
-			// the JVM client does; an explicit {} branch is still walked, and rejected by ENCRYPT.
+			// the JVM client does; one reaching an explicit {} is still walked, and rejected.
 			typed, err := hasConcreteValidBranch(schema.AnyOf, msg)
 			if err != nil {
 				return nil, err
@@ -95,7 +96,7 @@ func transform(ctx serde.RuleContext, schema *jsonschema2.Schema, path string, m
 					return nil, err
 				}
 				if valid && typed && !isConcrete(resolveRefs(subschema)) &&
-					!isEmptySchema(resolveRefs(subschema)) {
+					!reachesEmptySchema(subschema) {
 					continue
 				}
 				if valid {
@@ -397,6 +398,32 @@ func isEmptySchema(s *jsonschema2.Schema) bool {
 		s.ContentEncoding == "" && s.ContentMediaType == "" && s.ContentSchema == nil &&
 		s.Minimum == nil && s.ExclusiveMinimum == nil && s.Maximum == nil &&
 		s.ExclusiveMaximum == nil && s.MultipleOf == nil
+}
+
+// reachesEmptySchema reports whether an explicit {} or true can be reached from the schema
+// through $ref and nested allOf, anyOf and oneOf.
+func reachesEmptySchema(s *jsonschema2.Schema) bool {
+	return reachesEmptySeen(s, make(map[*jsonschema2.Schema]bool))
+}
+
+func reachesEmptySeen(s *jsonschema2.Schema, seen map[*jsonschema2.Schema]bool) bool {
+	s = resolveRefs(s)
+	if isEmptySchema(s) {
+		return true
+	}
+	// seen stops a schema referring to itself.
+	if seen[s] {
+		return false
+	}
+	seen[s] = true
+	for _, parts := range [][]*jsonschema2.Schema{s.AllOf, s.AnyOf, s.OneOf} {
+		for _, part := range parts {
+			if reachesEmptySeen(part, seen) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // isUntyped reports whether the schema accepts a value of any type to the walk: true, or a

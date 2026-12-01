@@ -3235,3 +3235,21 @@ func TestJSONSchemaSerdeEncryptionAllOfNestedNotConcrete(t *testing.T) {
 	assertProfileEncryptedOnce(t, `{"allOf": [{"type": "string"}, `+
 		`{"allOf": [{"not": {"const": "x"}}, {"minItems": 1}]}], "confluent:tags": ["PII"]}`)
 }
+
+// A branch or conjunct from which an explicit {} can be reached is walked, so it is rejected.
+func TestJSONSchemaSerdeEncryptionAnyOfNestedEmpty(t *testing.T) {
+	assertVariantEncryptionRejected(t, `{"anyOf": [{"type": "object", "properties": `+
+		`{"label": {"type": "string"}}}, {"anyOf": [{}, {"not": {"type": "null"}}]}], `+
+		`"confluent:tags": ["PII"]}`, `{"label": "public", "ssn": "123-45-6789"}`)
+}
+
+func TestJSONSchemaSerdeEncryptionAllOfNestedEmpty(t *testing.T) {
+	assertVariantEncryptionRejected(t,
+		`{"allOf": [{"type": "string"}, {"allOf": [{}]}], "confluent:tags": ["PII"]}`, `"secret"`)
+}
+
+func TestJSONSchemaSerdeEncryptionAnyOfObjectAndEmpty(t *testing.T) {
+	assertVariantEncryptionRejected(t, `{"anyOf": [{"type": "object", "properties": `+
+		`{"label": {"type": "string"}}}, {}], "confluent:tags": ["PII"]}`,
+		`{"label": "public", "ssn": "123-45-6789"}`)
+}
