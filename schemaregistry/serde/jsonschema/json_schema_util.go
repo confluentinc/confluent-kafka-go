@@ -32,7 +32,7 @@ func transform(ctx serde.RuleContext, schema *jsonschema2.Schema, path string, m
 	}
 	fieldCtx := ctx.CurrentField()
 	if fieldCtx != nil {
-		fieldCtx.Type = getType(schema)
+		fieldCtx.Type = typeOf(schema, msg)
 	}
 	if len(schema.Types) > 1 {
 		// Narrow to the type the value actually matches, on a shallow copy: the compiled
@@ -122,7 +122,7 @@ func transform(ctx serde.RuleContext, schema *jsonschema2.Schema, path string, m
 	if schema.Ref != nil {
 		return transform(ctx, schema.Ref, path, msg, fieldTransform)
 	}
-	typ := getType(schema)
+	typ := typeOf(schema, msg)
 	switch typ {
 	case serde.TypeRecord:
 		val := deref(msg)
@@ -226,7 +226,7 @@ func transformField(ctx serde.RuleContext, path string, propName string, structF
 	propSchema *jsonschema2.Schema, fieldTransform serde.FieldTransform) error {
 	fullName := path + "." + propName
 	defer ctx.LeaveField()
-	ctx.EnterField(val.Interface(), fullName, propName, getType(propSchema), getInlineTags(propSchema), nil)
+	ctx.EnterField(val.Interface(), fullName, propName, typeOf(propSchema, structField), getInlineTags(propSchema), nil)
 	newVal, err := transform(ctx, propSchema, fullName, structField, fieldTransform)
 	if err != nil {
 		return err
@@ -325,6 +325,22 @@ func getType(schema *jsonschema2.Schema) serde.FieldType {
 	}
 }
 
+// typeOf is getType, except that an untyped schema with a string keyword types a string value
+// as a string, as the JVM client does; any other value stays untyped.
+func typeOf(schema *jsonschema2.Schema, msg *reflect.Value) serde.FieldType {
+	typ := getType(schema)
+	if typ == serde.TypeAny && hasStringKeyword(schema) {
+		if val := deref(msg); val.IsValid() && val.Kind() == reflect.String {
+			return serde.TypeString
+		}
+	}
+	return typ
+}
+
+func hasStringKeyword(s *jsonschema2.Schema) bool {
+	return s.Always == nil && (s.MinLength != -1 || s.MaxLength != -1 || s.Pattern != nil || s.Format != "")
+}
+
 // isUntyped reports whether the schema accepts a value of any type to the walk: true, or a
 // schema with no type and nothing the walk follows or types by. Value-only constraints such as
 // minLength or required do not give it a type.
@@ -372,7 +388,9 @@ func itemSchemaAt(s *jsonschema2.Schema, i int) *jsonschema2.Schema {
 // untypedSchema is a true schema of the same draft, for an element no schema describes.
 func untypedSchema(s *jsonschema2.Schema) *jsonschema2.Schema {
 	always := true
-	return &jsonschema2.Schema{Draft: s.Draft, Always: &always}
+	return &jsonschema2.Schema{Draft: s.Draft, Always: &always, MinProperties: -1,
+		MaxProperties: -1, MinItems: -1, MaxItems: -1, MinContains: 1, MaxContains: -1,
+		MinLength: -1, MaxLength: -1}
 }
 
 // resolveRefs follows $ref until it reaches a schema that is not a reference, or a cycle.

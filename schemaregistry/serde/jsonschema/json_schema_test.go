@@ -2880,10 +2880,75 @@ func TestJSONSchemaSerdeEncryptionEmptyConjunctByReference(t *testing.T) {
 	assertEncryptedRoundTrip(t, schema, "PII", `{"id": "1", "profile": "secret"}`, "secret")
 }
 
-// A typeless schema with only value constraints is untyped, so a tagged one is rejected.
+// An untyped schema with a string keyword types a string value as a string.
 func TestJSONSchemaSerdeEncryptionUntypedMinLength(t *testing.T) {
-	assertVariantEncryptionRejected(t, `{"minLength": 3, "confluent:tags": ["PII"]}`,
-		`"123-45-6789"`)
+	assertProfileEncryptedOnce(t, `{"minLength": 3, "confluent:tags": ["PII"]}`)
+}
+
+// Any other value stays untyped and is rejected.
+func TestJSONSchemaSerdeEncryptionUntypedMinLengthNonString(t *testing.T) {
+	for _, profile := range []string{`{"ssn": "secret"}`, `42`, `["secret"]`} {
+		assertVariantEncryptionRejected(t, `{"minLength": 3, "confluent:tags": ["PII"]}`, profile)
+	}
+}
+
+func TestJSONSchemaSerdeEncryptionUntypedFormat(t *testing.T) {
+	assertProfileEncryptedOnce(t, `{"format": "email", "confluent:tags": ["PII"]}`)
+}
+
+func TestJSONSchemaSerdeEncryptionUntypedFormatNumber(t *testing.T) {
+	assertVariantEncryptionRejected(t, `{"format": "email", "confluent:tags": ["PII"]}`, `42`)
+}
+
+func TestJSONSchemaSerdeEncryptionUntypedPattern(t *testing.T) {
+	assertProfileEncryptedOnce(t, `{"pattern": "^s", "confluent:tags": ["PII"]}`)
+}
+
+func TestJSONSchemaSerdeEncryptionUntypedMaxLength(t *testing.T) {
+	assertProfileEncryptedOnce(t, `{"maxLength": 10, "confluent:tags": ["PII"]}`)
+}
+
+// A string keyword counts alongside keywords of other types.
+func TestJSONSchemaSerdeEncryptionUntypedMinLengthAndMinimum(t *testing.T) {
+	assertProfileEncryptedOnce(t, `{"minLength": 3, "minimum": 1, "confluent:tags": ["PII"]}`)
+}
+
+func TestJSONSchemaSerdeEncryptionUntypedMinLengthAndMinimumNumber(t *testing.T) {
+	assertVariantEncryptionRejected(t,
+		`{"minLength": 3, "minimum": 1, "confluent:tags": ["PII"]}`, `42`)
+}
+
+// No string keyword, so even a string stays untyped.
+func TestJSONSchemaSerdeEncryptionUntypedMinItemsString(t *testing.T) {
+	assertVariantEncryptionRejected(t, `{"minItems": 1, "confluent:tags": ["PII"]}`, `"secret"`)
+}
+
+// The untyped conjunct is skipped, so the string is encrypted once, not twice.
+func TestJSONSchemaSerdeEncryptionUntypedConjunctEncryptsOnce(t *testing.T) {
+	assertProfileEncryptedOnce(t,
+		`{"allOf": [{"minLength": 3}, {"type": "string"}], "confluent:tags": ["PII"]}`)
+}
+
+// assertProfileEncryptedOnce writes the string "secret" to a field of the given schema, and
+// checks it round-trips, is not in the payload, and has the length of one encryption.
+func assertProfileEncryptedOnce(t *testing.T, profileSchema string) {
+	t.Helper()
+	message := `{"id": "1", "profile": "secret"}`
+	assertEncryptedRoundTrip(t, variantSchema(profileSchema), "PII", message, "secret")
+	once := encryptedProfile(t, `{"type": "string", "confluent:tags": ["PII"]}`, message)
+	if got := encryptedProfile(t, profileSchema, message); len(got) != len(once) {
+		t.Errorf("expected one encryption: ciphertext %q, one encryption %q", got, once)
+	}
+}
+
+func encryptedProfile(t *testing.T, profileSchema string, message string) string {
+	t.Helper()
+	payload, _, err := encryptJSON(t, variantSchema(profileSchema), "PII", message)
+	serde.MaybeFail("serialization", err)
+	var doc map[string]interface{}
+	serde.MaybeFail("payload", json.Unmarshal(payload[5:], &doc))
+	profile, _ := doc["profile"].(string)
+	return profile
 }
 
 func TestJSONSchemaSerdeEncryptionUntypedMinItems(t *testing.T) {
@@ -2925,6 +2990,33 @@ func TestJSONSchemaSerdeCELFieldUntaggedSkipsFreeFormObject(t *testing.T) {
 // assertSuffixedByUntaggedCELField writes {"id": "1", "profile": {...}} under an untagged
 // CEL_FIELD rule appending a suffix, and checks only the id is changed.
 func assertSuffixedByUntaggedCELField(t *testing.T, schema string) {
+	newobj := celFieldJSON(t, schema, nil, "value + '-suffix'",
+		`{"id": "1", "profile": {"ssn": "123-45-6789"}}`)
+	var expected map[string]interface{}
+	serde.MaybeFail("message", json.Unmarshal(
+		[]byte(`{"id": "1-suffix", "profile": {"ssn": "123-45-6789"}}`), &expected))
+	serde.MaybeFail("round trip", nil, serde.Expect(newobj, expected))
+}
+
+// A tagged CEL_FIELD rule sees a string under an untyped string-keyword schema as a string.
+func TestJSONSchemaSerdeCELFieldUntypedMinLengthString(t *testing.T) {
+	newobj := celFieldJSON(t, variantSchema(`{"minLength": 3, "confluent:tags": ["PII"]}`),
+		[]string{"PII"}, "value + '-x'", `{"id": "1", "profile": "secret"}`)
+	serde.MaybeFail("round trip", nil, serde.Expect(newobj,
+		map[string]interface{}{"id": "1", "profile": "secret-x"}))
+}
+
+// Holding an object, the field stays untyped and is skipped.
+func TestJSONSchemaSerdeCELFieldUntypedMinLengthObject(t *testing.T) {
+	newobj := celFieldJSON(t, variantSchema(`{"minLength": 3, "confluent:tags": ["PII"]}`),
+		[]string{"PII"}, "value + '-x'", `{"id": "1", "profile": {"ssn": "secret"}}`)
+	serde.MaybeFail("round trip", nil, serde.Expect(newobj, map[string]interface{}{
+		"id": "1", "profile": map[string]interface{}{"ssn": "secret"}}))
+}
+
+// celFieldJSON writes message under one CEL_FIELD write rule and reads it back without it.
+func celFieldJSON(t *testing.T, schema string, tags []string, expr string,
+	message string) map[string]interface{} {
 	serde.MaybeFail = serde.InitFailFunc(t)
 	var err error
 
@@ -2944,7 +3036,8 @@ func assertSuffixedByUntaggedCELField(t *testing.T, schema string) {
 		Kind: "TRANSFORM",
 		Mode: "WRITE",
 		Type: "CEL_FIELD",
-		Expr: "value + '-suffix'",
+		Tags: tags,
+		Expr: expr,
 	}
 	ruleSet := schemaregistry.RuleSet{
 		DomainRules: []schemaregistry.Rule{celRule},
@@ -2963,7 +3056,7 @@ func assertSuffixedByUntaggedCELField(t *testing.T, schema string) {
 	}
 
 	var obj interface{}
-	serde.MaybeFail("message", json.Unmarshal([]byte(`{"id": "1", "profile": {"ssn": "123-45-6789"}}`), &obj))
+	serde.MaybeFail("message", json.Unmarshal([]byte(message), &obj))
 	payload, err := ser.Serialize("topic1", &obj)
 	serde.MaybeFail("serialization", err)
 
@@ -2971,12 +3064,10 @@ func assertSuffixedByUntaggedCELField(t *testing.T, schema string) {
 	serde.MaybeFail("Deserializer configuration", err)
 	deser.Client = ser.Client
 
-	var expected map[string]interface{}
-	serde.MaybeFail("message", json.Unmarshal(
-		[]byte(`{"id": "1-suffix", "profile": {"ssn": "123-45-6789"}}`), &expected))
 	var newobj map[string]interface{}
 	err = deser.DeserializeInto("topic1", payload, &newobj)
-	serde.MaybeFail("deserialization", err, serde.Expect(newobj, expected))
+	serde.MaybeFail("deserialization", err)
+	return newobj
 }
 
 func assertTypeNotSupported(t *testing.T, err error, typeName string) {
