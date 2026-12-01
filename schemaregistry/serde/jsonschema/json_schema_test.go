@@ -3253,3 +3253,32 @@ func TestJSONSchemaSerdeEncryptionAnyOfObjectAndEmpty(t *testing.T) {
 		`{"label": {"type": "string"}}}, {}], "confluent:tags": ["PII"]}`,
 		`{"label": "public", "ssn": "123-45-6789"}`)
 }
+
+// The node's own items or properties count as concrete beside a combinator of constraints.
+func TestJSONSchemaSerdeEncryptionItemsBesideAllOf(t *testing.T) {
+	assertArrayProfileEncryptedOnce(t, `{"type": "array", "items": {"type": "string"}, `+
+		`"allOf": [{"minItems": 1}], "confluent:tags": ["PII"]}`)
+}
+
+func TestJSONSchemaSerdeEncryptionItemsBesideAnyOf(t *testing.T) {
+	assertArrayProfileEncryptedOnce(t, `{"type": "array", "items": {"type": "string"}, `+
+		`"anyOf": [{"minItems": 1}], "confluent:tags": ["PII"]}`)
+}
+
+func TestJSONSchemaSerdeEncryptionItemsBesideOneOf(t *testing.T) {
+	assertArrayProfileEncryptedOnce(t, `{"type": "array", "items": {"type": "string"}, `+
+		`"oneOf": [{"minItems": 1}], "confluent:tags": ["PII"]}`)
+}
+
+// An untagged rule encrypts id and pin, skipping the constraint-only branch.
+func TestJSONSchemaSerdeEncryptionPropertiesBesideAnyOfUntaggedRule(t *testing.T) {
+	assertEncryptedRoundTrip(t, variantSchema(`{"type": "object", "anyOf": [{"required": ["pin"]}], `+
+		`"properties": {"pin": {"type": "string"}}}`), "",
+		`{"id": "1", "profile": {"pin": "secret"}}`, "secret")
+}
+
+// An explicit {} conjunct is still walked beside the node's own items, so it is rejected.
+func TestJSONSchemaSerdeEncryptionItemsBesideAllOfEmpty(t *testing.T) {
+	assertVariantEncryptionRejected(t, `{"type": "array", "items": {"type": "string"}, `+
+		`"allOf": [{}], "confluent:tags": ["PII"]}`, `["secret"]`)
+}

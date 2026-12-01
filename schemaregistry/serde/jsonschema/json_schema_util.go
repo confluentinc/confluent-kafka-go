@@ -47,9 +47,11 @@ func transform(ctx serde.RuleContext, schema *jsonschema2.Schema, path string, m
 		}
 	}
 	if len(schema.AllOf) > 0 || len(schema.AnyOf) > 0 || len(schema.OneOf) > 0 {
+		// The node's own items or properties, walked below, are concrete too.
+		ownTyped := hasItemSchema(schema) || len(schema.Properties) > 0
 		if len(schema.AllOf) > 0 {
 			// A conjunct that declares nothing to walk is skipped when another is concrete, unless
-			// an explicit {} can be reached inside it; a direct {} conjunct is still skipped.
+			// an explicit {} can be reached inside it; a direct {} only beside a concrete conjunct.
 			typed := false
 			for _, subschema := range schema.AllOf {
 				if isConcrete(resolveRefs(subschema)) {
@@ -58,8 +60,9 @@ func transform(ctx serde.RuleContext, schema *jsonschema2.Schema, path string, m
 				}
 			}
 			for _, subschema := range schema.AllOf {
-				if r := resolveRefs(subschema); typed && !isConcrete(r) &&
-					(isEmptySchema(r) || !reachesEmptySchema(r)) {
+				if r := resolveRefs(subschema); !isConcrete(r) &&
+					((isEmptySchema(r) && typed) ||
+						(!reachesEmptySchema(r) && (typed || ownTyped))) {
 					continue
 				}
 				result, err := transform(ctx, subschema, path, msg, fieldTransform)
@@ -75,6 +78,10 @@ func transform(ctx serde.RuleContext, schema *jsonschema2.Schema, path string, m
 					return nil, err
 				}
 				if valid {
+					if ownTyped && !isConcrete(resolveRefs(subschema)) &&
+						!reachesEmptySchema(subschema) {
+						break
+					}
 					result, err := transform(ctx, subschema, path, msg, fieldTransform)
 					if err != nil {
 						return nil, err
@@ -90,6 +97,7 @@ func transform(ctx serde.RuleContext, schema *jsonschema2.Schema, path string, m
 			if err != nil {
 				return nil, err
 			}
+			typed = typed || ownTyped
 			for _, subschema := range schema.AnyOf {
 				valid, err := validate(subschema, deref(msg))
 				if err != nil {
