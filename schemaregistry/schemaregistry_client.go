@@ -915,7 +915,7 @@ func (c *client) invalidateLatestCaches(subject string) {
 // Deletes provided Subject from registry
 // Returns integer slice of versions removed by delete
 func (c *client) DeleteSubject(subject string, permanent bool) (deleted []int, err error) {
-	c.invalidateLatestCaches(subject)
+	defer c.invalidateLatestCaches(subject) // after the DELETE, so a racing lookup cannot re-cache the old latest
 	c.infoToSchemaCacheLock.Lock()
 	for keyValue := range c.infoToSchemaCache.ToMap() {
 		key := keyValue.(subjectJSON)
@@ -956,7 +956,7 @@ func (c *client) DeleteSubject(subject string, permanent bool) (deleted []int, e
 // DeleteSubjectVersion removes the version identified by delete from the subject's registration
 // Returns integer id for the deleted version
 func (c *client) DeleteSubjectVersion(subject string, version int, permanent bool) (deleted int, err error) {
-	c.invalidateLatestCaches(subject)
+	defer c.invalidateLatestCaches(subject) // after the DELETE, so a racing lookup cannot re-cache the old latest
 	c.schemaToVersionCacheLock.Lock()
 	for keyValue, value := range c.schemaToVersionCache.ToMap() {
 		key := keyValue.(subjectJSON)
