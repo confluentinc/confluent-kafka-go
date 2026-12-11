@@ -1325,3 +1325,62 @@ func TestAssociationEndpointsEscapePathValues(t *testing.T) {
 	err = client.DeleteAssociations("lkc-1/orders", "", nil, false)
 	check("DeleteAssociations", err, "DELETE /associations/resources/lkc-1%2Forders?cascadeLifecycle=false")
 }
+
+// Deleting a subject or one of its versions must drop the cached "latest"
+// lookups, otherwise GetLatestSchemaMetadata/GetLatestWithMetadata keep
+// returning the deleted schema.
+func TestDeleteInvalidatesLatestCaches(t *testing.T) {
+	latestHits, metadataHits := 0, 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == "GET" && r.URL.Path == "/subjects/orders-value/versions/latest":
+			latestHits++
+		case r.Method == "GET" && r.URL.Path == "/subjects/orders-value/metadata":
+			metadataHits++
+		case r.Method == "DELETE" && r.URL.Path == "/subjects/orders-value":
+			_, _ = w.Write([]byte("[1]"))
+			return
+		default:
+			_, _ = w.Write([]byte("1"))
+			return
+		}
+		_, _ = w.Write([]byte(`{"id":1,"subject":"orders-value","version":1,"schema":"\"string\""}`))
+	}))
+	defer server.Close()
+
+	client, err := NewClient(NewConfig(server.URL))
+	if err != nil {
+		t.Fatal(err)
+	}
+	meta := map[string]string{"owner": "a"}
+	fetch := func() {
+		t.Helper()
+		if _, err := client.GetLatestSchemaMetadata("orders-value"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := client.GetLatestWithMetadata("orders-value", meta, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fetch()
+	fetch() // served from cache
+	if latestHits != 1 || metadataHits != 1 {
+		t.Fatalf("expected caching, got latest=%d metadata=%d", latestHits, metadataHits)
+	}
+
+	if _, err := client.DeleteSubjectVersion("orders-value", 1, false); err != nil {
+		t.Fatal(err)
+	}
+	fetch()
+	if latestHits != 2 || metadataHits != 2 {
+		t.Errorf("DeleteSubjectVersion: stale cache, latest=%d metadata=%d, want 2 each", latestHits, metadataHits)
+	}
+
+	if _, err := client.DeleteSubject("orders-value", false); err != nil {
+		t.Fatal(err)
+	}
+	fetch()
+	if latestHits != 3 || metadataHits != 3 {
+		t.Errorf("DeleteSubject: stale cache, latest=%d metadata=%d, want 3 each", latestHits, metadataHits)
+	}
+}
