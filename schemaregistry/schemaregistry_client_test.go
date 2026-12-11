@@ -20,6 +20,8 @@ import (
 	"fmt"
 	"io/ioutil"
 	"log"
+	"net/http"
+	"net/http/httptest"
 	"sort"
 	"strconv"
 	"strings"
@@ -1238,5 +1240,43 @@ func TestDeleteAssociation(t *testing.T) {
 func init() {
 	if !testconfRead() {
 		log.Print("WARN: Missing testconf.json, using mock client")
+	}
+}
+
+// Metadata keys and values are sent as query parameters, so characters such as
+// '+', '&', '=' and spaces must be escaped to reach the registry intact.
+func TestGetLatestWithMetadataEscapesQuery(t *testing.T) {
+	var gotPath string
+	var gotQuery map[string][]string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.EscapedPath()
+		gotQuery = r.URL.Query()
+		_, _ = w.Write([]byte(`{"id":1,"subject":"orders-value","version":1,"schema":"\"string\""}`))
+	}))
+	defer server.Close()
+
+	client, err := NewClient(NewConfig(server.URL))
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner := "Data Platform & Infra"
+	email := "a+b@example.com"
+	_, err = client.GetLatestWithMetadata("orders-value", map[string]string{"owner": owner}, false)
+	if err != nil {
+		t.Fatalf("GetLatestWithMetadata: %v", err)
+	}
+	if gotPath != "/subjects/orders-value/metadata" {
+		t.Errorf("path = %q", gotPath)
+	}
+	if k, v := gotQuery["key"], gotQuery["value"]; len(k) != 1 || k[0] != "owner" || len(v) != 1 || v[0] != owner {
+		t.Errorf("query = %v, want key=owner value=%q", gotQuery, owner)
+	}
+
+	_, err = client.GetLatestWithMetadata("orders-value", map[string]string{"team=email": email}, false)
+	if err != nil {
+		t.Fatalf("GetLatestWithMetadata: %v", err)
+	}
+	if k, v := gotQuery["key"], gotQuery["value"]; len(k) != 1 || k[0] != "team=email" || len(v) != 1 || v[0] != email {
+		t.Errorf("query = %v, want key=%q value=%q", gotQuery, "team=email", email)
 	}
 }

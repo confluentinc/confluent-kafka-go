@@ -812,9 +812,9 @@ func (c *client) GetLatestWithMetadata(subject string, metadata map[string]strin
 	sb := strings.Builder{}
 	for key, value := range metadata {
 		_, _ = sb.WriteString("&key=")
-		_, _ = sb.WriteString(key)
+		_, _ = sb.WriteString(url.QueryEscape(key))
 		_, _ = sb.WriteString("&value=")
-		_, _ = sb.WriteString(value)
+		_, _ = sb.WriteString(url.QueryEscape(value))
 	}
 	if !ok {
 		err = c.restService.HandleRequest(internal.NewRequest("GET", internal.LatestWithMetadata, nil, url.PathEscape(subject), deleted, sb.String()), &result)
