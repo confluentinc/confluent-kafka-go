@@ -1280,3 +1280,48 @@ func TestGetLatestWithMetadataEscapesQuery(t *testing.T) {
 		t.Errorf("query = %v, want key=%q value=%q", gotQuery, "team=email", email)
 	}
 }
+
+// Association endpoints must keep escaped subjects and resource IDs intact, e.g. a
+// subject with a space or a resource ID with a '/'.
+func TestAssociationEndpointsEscapePathValues(t *testing.T) {
+	var got []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = append(got, r.Method+" "+r.URL.EscapedPath()+"?"+r.URL.RawQuery)
+		if r.Method == "GET" {
+			_, _ = w.Write([]byte("[]"))
+			return
+		}
+		_, _ = w.Write([]byte("{}"))
+	}))
+	defer server.Close()
+
+	client, err := NewClient(NewConfig(server.URL))
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(name string, err error, want string) {
+		t.Helper()
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+			return
+		}
+		if len(got) == 0 || got[len(got)-1] != want {
+			t.Errorf("%s: request = %v, want %q", name, got, want)
+		}
+	}
+
+	_, err = client.CreateOrUpdateAssociation(AssociationCreateOrUpdateRequest{ResourceID: "lkc-1/orders"})
+	check("CreateOrUpdateAssociation", err, "PUT /associations/resources/lkc-1%2Forders?")
+
+	_, err = client.GetAssociationsBySubject("orders value", "", []string{"key"}, "", -1, -1)
+	check("GetAssociationsBySubject", err, "GET /associations/subjects/orders%20value?associationType=key")
+
+	_, err = client.GetAssociationsByResourceID("lkc-1/orders", "", nil, "", -1, -1)
+	check("GetAssociationsByResourceID", err, "GET /associations/resources/lkc-1%2Forders?")
+
+	_, err = client.GetAssociationsByResourceName("orders/v1", "lkc 1", "", nil, "", -1, -1)
+	check("GetAssociationsByResourceName", err, "GET /associations/resources/lkc%201/orders%2Fv1?")
+
+	err = client.DeleteAssociations("lkc-1/orders", "", nil, false)
+	check("DeleteAssociations", err, "DELETE /associations/resources/lkc-1%2Forders?cascadeLifecycle=false")
+}
