@@ -898,9 +898,24 @@ func (c *client) GetAllSubjectsIncludeDeleted(deleted bool) ([]string, error) {
 	return result, err
 }
 
+// invalidateLatestCaches drops cached "latest" lookups for the subject.
+func (c *client) invalidateLatestCaches(subject string) {
+	c.latestToSchemaCacheLock.Lock()
+	c.latestToSchemaCache.Delete(subject)
+	c.latestToSchemaCacheLock.Unlock()
+	c.metadataToSchemaCacheLock.Lock()
+	for keyValue := range c.metadataToSchemaCache.ToMap() {
+		if keyValue.(subjectMetadata).subject == subject {
+			c.metadataToSchemaCache.Delete(keyValue)
+		}
+	}
+	c.metadataToSchemaCacheLock.Unlock()
+}
+
 // Deletes provided Subject from registry
 // Returns integer slice of versions removed by delete
 func (c *client) DeleteSubject(subject string, permanent bool) (deleted []int, err error) {
+	c.invalidateLatestCaches(subject)
 	c.infoToSchemaCacheLock.Lock()
 	for keyValue := range c.infoToSchemaCache.ToMap() {
 		key := keyValue.(subjectJSON)
@@ -941,6 +956,7 @@ func (c *client) DeleteSubject(subject string, permanent bool) (deleted []int, e
 // DeleteSubjectVersion removes the version identified by delete from the subject's registration
 // Returns integer id for the deleted version
 func (c *client) DeleteSubjectVersion(subject string, version int, permanent bool) (deleted int, err error) {
+	c.invalidateLatestCaches(subject)
 	c.schemaToVersionCacheLock.Lock()
 	for keyValue, value := range c.schemaToVersionCache.ToMap() {
 		key := keyValue.(subjectJSON)
