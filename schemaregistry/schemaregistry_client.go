@@ -812,9 +812,9 @@ func (c *client) GetLatestWithMetadata(subject string, metadata map[string]strin
 	sb := strings.Builder{}
 	for key, value := range metadata {
 		_, _ = sb.WriteString("&key=")
-		_, _ = sb.WriteString(key)
+		_, _ = sb.WriteString(url.QueryEscape(key))
 		_, _ = sb.WriteString("&value=")
-		_, _ = sb.WriteString(value)
+		_, _ = sb.WriteString(url.QueryEscape(value))
 	}
 	if !ok {
 		err = c.restService.HandleRequest(internal.NewRequest("GET", internal.LatestWithMetadata, nil, url.PathEscape(subject), deleted, sb.String()), &result)
@@ -1454,8 +1454,8 @@ func (c *client) CreateAssociation(association AssociationCreateOrUpdateRequest)
 
 // CreateOrUpdateAssociation creates or updates associations between a resource and subjects
 func (c *client) CreateOrUpdateAssociation(association AssociationCreateOrUpdateRequest) (result AssociationResponse, err error) {
-	endpoint := fmt.Sprintf(internal.AssociationsByResourceID, url.PathEscape(association.ResourceID))
-	err = c.restService.HandleRequest(internal.NewRequest("PUT", endpoint, &association), &result)
+	err = c.restService.HandleRequest(internal.NewRequest("PUT", internal.AssociationsByResourceID, &association,
+		url.PathEscape(association.ResourceID)), &result)
 	return result, err
 }
 
@@ -1496,8 +1496,8 @@ func (c *client) GetAssociationsBySubject(subject string, resourceType string, a
 		}
 	}
 
-	endpoint := fmt.Sprintf(internal.AssociationsBySubject, url.PathEscape(subject)) + queryParams
-	err = c.restService.HandleRequest(internal.NewRequest("GET", endpoint, nil), &result)
+	err = c.restService.HandleRequest(internal.NewRequest("GET", internal.AssociationsBySubject+"%s", nil,
+		url.PathEscape(subject), queryParams), &result)
 	return result, err
 }
 
@@ -1538,8 +1538,8 @@ func (c *client) GetAssociationsByResourceID(resourceID string, resourceType str
 		}
 	}
 
-	endpoint := fmt.Sprintf(internal.AssociationsByResourceID, url.PathEscape(resourceID)) + queryParams
-	err = c.restService.HandleRequest(internal.NewRequest("GET", endpoint, nil), &result)
+	err = c.restService.HandleRequest(internal.NewRequest("GET", internal.AssociationsByResourceID+"%s", nil,
+		url.PathEscape(resourceID), queryParams), &result)
 	return result, err
 }
 
@@ -1580,8 +1580,8 @@ func (c *client) GetAssociationsByResourceName(resourceName string, resourceName
 		}
 	}
 
-	endpoint := fmt.Sprintf(internal.AssociationsByResourceName, url.PathEscape(resourceNamespace), url.PathEscape(resourceName)) + queryParams
-	err = c.restService.HandleRequest(internal.NewRequest("GET", endpoint, nil), &result)
+	err = c.restService.HandleRequest(internal.NewRequest("GET", internal.AssociationsByResourceName+"%s", nil,
+		url.PathEscape(resourceNamespace), url.PathEscape(resourceName), queryParams), &result)
 	return result, err
 }
 
@@ -1598,9 +1598,9 @@ func (c *client) DeleteAssociations(resourceID string, resourceType string, asso
 		queryParams += "&associationType=" + url.QueryEscape(at)
 	}
 
-	endpoint := fmt.Sprintf(internal.AssociationsDeleteByResource, url.PathEscape(resourceID)) + queryParams
 	var result interface{}
-	err := c.restService.HandleRequest(internal.NewRequest("DELETE", endpoint, nil), &result)
+	err := c.restService.HandleRequest(internal.NewRequest("DELETE", internal.AssociationsDeleteByResource+"%s", nil,
+		url.PathEscape(resourceID), queryParams), &result)
 	return err
 }
 
