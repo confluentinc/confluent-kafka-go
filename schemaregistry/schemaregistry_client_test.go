@@ -25,7 +25,9 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 var schemaTests = [][]string{
@@ -1383,4 +1385,44 @@ func TestDeleteInvalidatesLatestCaches(t *testing.T) {
 	if latestHits != 3 || metadataHits != 3 {
 		t.Errorf("DeleteSubject: stale cache, latest=%d metadata=%d, want 3 each", latestHits, metadataHits)
 	}
+}
+
+// CacheLatestTTLSecs must expire both "latest" lookups, otherwise
+// GetLatestWithMetadata keeps returning the first schema it fetched.
+func TestLatestCachesExpire(t *testing.T) {
+	var latestHits, metadataHits int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/subjects/orders-value/metadata" {
+			atomic.AddInt32(&metadataHits, 1)
+		} else {
+			atomic.AddInt32(&latestHits, 1)
+		}
+		_, _ = w.Write([]byte(`{"id":1,"subject":"orders-value","version":1,"schema":"\"string\""}`))
+	}))
+	defer server.Close()
+
+	registry, err := NewClient(NewConfig(server.URL))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Start the evictor directly, since the config only takes whole seconds.
+	c := registry.(*client)
+	runEvictor(c, 10*time.Millisecond)
+	defer stopEvictor(c)
+
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, err := c.GetLatestSchemaMetadata("orders-value"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := c.GetLatestWithMetadata("orders-value", map[string]string{"owner": "a"}, false); err != nil {
+			t.Fatal(err)
+		}
+		if atomic.LoadInt32(&latestHits) > 1 && atomic.LoadInt32(&metadataHits) > 1 {
+			return
+		}
+		time.Sleep(time.Millisecond)
+	}
+	t.Errorf("latest lookups did not expire: latest=%d metadata=%d requests, want more than 1 each",
+		atomic.LoadInt32(&latestHits), atomic.LoadInt32(&metadataHits))
 }

@@ -1668,12 +1668,14 @@ type evictor struct {
 	stop     chan bool
 }
 
-func (e *evictor) Run(c cache.Cache) {
+func (e *evictor) Run(caches ...cache.Cache) {
 	ticker := time.NewTicker(e.Interval)
 	for {
 		select {
 		case <-ticker.C:
-			c.Clear()
+			for _, c := range caches {
+				c.Clear()
+			}
 		case <-e.stop:
 			ticker.Stop()
 			return
@@ -1691,5 +1693,6 @@ func runEvictor(c *client, ci time.Duration) {
 		stop:     make(chan bool),
 	}
 	c.evictor = e
-	go e.Run(c.latestToSchemaCache)
+	// pass the caches rather than the client, so that the finalizer can still run
+	go e.Run(c.latestToSchemaCache, c.metadataToSchemaCache)
 }
