@@ -16,9 +16,12 @@
 
 package cache
 
-// MapCache is a cache backed by a map
+import "sync"
+
+// MapCache is a cache backed by a map, safe for concurrent use
 type MapCache struct {
-	entries map[interface{}]interface{}
+	cacheLock sync.RWMutex
+	entries   map[interface{}]interface{}
 }
 
 // NewMapCache creates a new cache backed by a map
@@ -36,6 +39,8 @@ func NewMapCache() *MapCache {
 // Returns the value associated with key and a bool that is `false`
 // if the key was not found
 func (c *MapCache) Get(key interface{}) (value interface{}, ok bool) {
+	c.cacheLock.RLock()
+	defer c.cacheLock.RUnlock()
 	value, ok = c.entries[key]
 	return
 }
@@ -46,6 +51,8 @@ func (c *MapCache) Get(key interface{}) (value interface{}, ok bool) {
 //   - `key` - the key to put
 //   - `value` - the value to put
 func (c *MapCache) Put(key interface{}, value interface{}) {
+	c.cacheLock.Lock()
+	defer c.cacheLock.Unlock()
 	c.entries[key] = value
 }
 
@@ -54,11 +61,15 @@ func (c *MapCache) Put(key interface{}, value interface{}) {
 // Parameters:
 //   - `key` - the key to delete
 func (c *MapCache) Delete(key interface{}) {
+	c.cacheLock.Lock()
+	defer c.cacheLock.Unlock()
 	delete(c.entries, key)
 }
 
 // Clear clears the cache
 func (c *MapCache) Clear() {
+	c.cacheLock.Lock()
+	defer c.cacheLock.Unlock()
 	for key := range c.entries {
 		delete(c.entries, key)
 	}
@@ -67,6 +78,8 @@ func (c *MapCache) Clear() {
 // ToMap returns the current cache entries copied into a map
 func (c *MapCache) ToMap() map[interface{}]interface{} {
 	ret := make(map[interface{}]interface{})
+	c.cacheLock.RLock()
+	defer c.cacheLock.RUnlock()
 	for k, v := range c.entries {
 		ret[k] = v
 	}
