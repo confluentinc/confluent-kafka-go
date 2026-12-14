@@ -1,5 +1,19 @@
 # Confluent's Golang client for Apache Kafka
 
+## v2.x.x
+
+### Fixes
+* Bump google.golang.org/grpc to v1.83.2 to fix: GO-2026-4762, GO-2026-6061,
+  GO-2026-6348, GO-2026-6441, GO-2026-6443. This also bumps google.golang.org/api
+  (used by the GCP KMS driver) from v0.169.0 to v0.264.0 (#1662).
+* Bump golang.org/x/net to v0.64.0 to fix: GO-2026-6860, GO-2026-6866 in
+  x/net/html, CVE-2026-97047 in x/net/http2, CVE-2026-97044 (#1662).
+* Bump golang.org/x/crypto to v0.60.0 to fix: GO-2026-5932 in
+  x/crypto/openpgp (#1662).
+* Bump go.opentelemetry.io/otel to v1.47.0 to fix: GO-2026-6975 in
+  otel/baggage (#1662).
+
+
 ## v2.16.1
 
 This is a maintenance release:
