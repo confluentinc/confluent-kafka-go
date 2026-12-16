@@ -540,24 +540,34 @@ func (rs *RestService) HandleRequest(request *API, response interface{}) error {
 		resp.Body.Close()
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == 204 {
+		return nil
+	}
+	// Read the body up front so that it can still be reported if it turns out
+	// not to be JSON, which happens when a proxy answers instead of Schema Registry.
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return err
+	}
 	if isSuccess(resp.StatusCode) {
-		if resp.StatusCode == 204 {
-			return nil
-		}
-		if err = json.NewDecoder(resp.Body).Decode(response); err != nil {
-			return err
+		if err = json.NewDecoder(bytes.NewReader(body)).Decode(response); err != nil {
+			return fmt.Errorf("failed to decode schema registry response (status %s, body %q): %w", resp.Status, truncateErrorBody(body), err)
 		}
 		return nil
 	}
 
 	var failure rest.Error
-	if err = json.NewDecoder(resp.Body).Decode(&failure); err != nil {
+	if err = json.NewDecoder(bytes.NewReader(body)).Decode(&failure); err != nil {
 		// The body is not a Schema Registry error (an empty body, or a response
 		// from a proxy). Report the status rather than the decoding failure, so
 		// that callers can still classify the error.
+		message := fmt.Sprintf("unknown schema registry error: %s", resp.Status)
+		if len(body) > 0 {
+			message = fmt.Sprintf("%s: %s", message, truncateErrorBody(body))
+		}
 		failure = rest.Error{
 			Code:    -1,
-			Message: fmt.Sprintf("unknown schema registry error: %s", resp.Status),
+			Message: message,
 		}
 	}
 	failure.Status = resp.StatusCode
@@ -683,6 +693,17 @@ func fullJitter(retriesAttempted, ceilingRetries, retriesMaxWaitMs, retriesWaitM
 	ri := int64(1 << uint64(retriesAttempted))
 	delayMs := b * float64(ri) * float64(retriesWaitMs)
 	return time.Duration(delayMs) * time.Millisecond
+}
+
+// maxErrorBodyLength caps how much of an unparseable response body is copied
+// into an error message, so that a large page from a proxy does not flood logs.
+const maxErrorBodyLength = 512
+
+func truncateErrorBody(body []byte) string {
+	if len(body) <= maxErrorBodyLength {
+		return string(body)
+	}
+	return string(body[:maxErrorBodyLength]) + "..."
 }
 
 func isSuccess(statusCode int) bool {
