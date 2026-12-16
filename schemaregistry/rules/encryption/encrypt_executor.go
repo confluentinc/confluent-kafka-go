@@ -565,7 +565,8 @@ func (f *ExecutorTransform) Transform(ctx serde.RuleContext, fieldType serde.Fie
 	case schemaregistry.Write:
 		plaintext := toBytes(fieldType, fieldValue)
 		if plaintext == nil {
-			return nil, fmt.Errorf("type '%v' not supported for encryption", fieldType)
+			return nil, fmt.Errorf("type '%v' not supported for encryption",
+				serde.FieldTypeName(fieldType))
 		}
 		var version *int
 		if f.isDekRotated() {
@@ -653,6 +654,9 @@ func prefixVersion(version int, ciphertext []byte) ([]byte, error) {
 }
 
 func extractVersion(ciphertext []byte) (int, error) {
+	if len(ciphertext) < 5 {
+		return -1, fmt.Errorf("ciphertext too short to hold a version prefix")
+	}
 	if ciphertext[0] != serde.MagicByteV0 {
 		return -1, fmt.Errorf("unknown magic byte")
 	}
