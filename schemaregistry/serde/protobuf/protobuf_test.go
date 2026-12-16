@@ -1990,3 +1990,97 @@ message Doc {
 		t.Errorf("round trip: got %v, want %v", got, expected)
 	}
 }
+
+// readUnencryptedWithRule writes obj and reads it into into under a READ-only ENCRYPT rule, so
+// the reader sees values that were never encrypted; rotate turns on DEK rotation. A write to
+// another topic under the full rule creates the KEK first.
+func readUnencryptedWithRule(t *testing.T, schema string, tags []string, rotate bool,
+	obj proto.Message, into proto.Message) error {
+	serde.MaybeFail = serde.InitFailFunc(t)
+	client, err := schemaregistry.NewClient(schemaregistry.NewConfig("mock://"))
+	serde.MaybeFail("Schema Registry configuration", err)
+
+	params := map[string]string{
+		"encrypt.kek.name":   "kek1",
+		"encrypt.kms.type":   "local-kms",
+		"encrypt.kms.key.id": "mykey",
+	}
+	if rotate {
+		params["encrypt.dek.expiry.days"] = "1"
+	}
+	for topic, mode := range map[string]string{"topic0": "WRITEREAD", "topic1": "READ"} {
+		encRule := schemaregistry.Rule{
+			Name:   "test-encrypt",
+			Kind:   "TRANSFORM",
+			Mode:   mode,
+			Type:   "ENCRYPT",
+			Tags:   tags,
+			Params: params,
+		}
+		info := schemaregistry.SchemaInfo{
+			Schema:     schema,
+			SchemaType: "PROTOBUF",
+			RuleSet:    &schemaregistry.RuleSet{DomainRules: []schemaregistry.Rule{encRule}},
+		}
+		_, err = client.Register(topic+"-value", info, false)
+		serde.MaybeFail("Schema registration", err)
+	}
+
+	serConfig := NewSerializerConfig()
+	serConfig.AutoRegisterSchemas = false
+	serConfig.UseLatestVersion = true
+	serConfig.RuleConfig = map[string]string{"secret": "mysecret"}
+	ser, err := NewSerializer(client, serde.ValueSerde, serConfig)
+	serde.MaybeFail("Serializer configuration", err)
+	_, err = ser.Serialize("topic0", obj)
+	serde.MaybeFail("serialization", err)
+	payload, err := ser.Serialize("topic1", obj)
+	serde.MaybeFail("serialization", err)
+
+	deserConfig := NewDeserializerConfig()
+	deserConfig.RuleConfig = map[string]string{"secret": "mysecret"}
+	deser, err := NewDeserializer(client, serde.ValueSerde, deserConfig)
+	serde.MaybeFail("Deserializer configuration", err)
+	deser.Client = ser.Client
+	return deser.DeserializeInto("topic1", payload, into)
+}
+
+// An unencrypted variant with empty parts reads back unchanged, with or without DEK rotation.
+func TestProtobufSerdeEncryptionVariantUnencryptedEmptyDekRotation(t *testing.T) {
+	assertUnencryptedEmptyVariantReads(t, true)
+}
+
+func TestProtobufSerdeEncryptionVariantUnencryptedEmpty(t *testing.T) {
+	assertUnencryptedEmptyVariantReads(t, false)
+}
+
+func assertUnencryptedEmptyVariantReads(t *testing.T, rotate bool) {
+	obj := test.ValueTypes{Data: &typepb.Variant{}, Label: "hi"}
+	var newobj test.ValueTypes
+	err := readUnencryptedWithRule(t, valueTypesSchema, []string{"DATA"}, rotate, &obj, &newobj)
+	if err != nil {
+		t.Errorf("read: %v", err)
+	} else if !proto.Equal(&newobj, &obj) {
+		t.Errorf("got %v, want %v", &newobj, &obj)
+	}
+}
+
+// A tagged bytes value too short for the version prefix is an error, not a panic.
+func TestProtobufSerdeEncryptionShortBytesDekRotation(t *testing.T) {
+	schema := `syntax = "proto3";
+package test;
+import "confluent/meta.proto";
+message Doc {
+  bytes payload = 1 [(confluent.field_meta) = { tags: "PII" }];
+}
+`
+	desc := parseMessageDescriptor(t, schema, "test.Doc")
+	obj := dynamicpb.NewMessage(desc)
+	obj.Set(desc.Fields().ByName("payload"), protoreflect.ValueOfBytes([]byte{0, 1}))
+	err := readUnencryptedWithRule(t, schema, []string{"PII"}, true, obj, dynamicpb.NewMessage(desc))
+	if err == nil {
+		t.Error("expected an error for a value too short to be ciphertext")
+	} else {
+		t.Logf("read: %v", err)
+	}
+}

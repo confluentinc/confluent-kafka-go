@@ -193,8 +193,8 @@ func (f *FieldEncryptionExecutorTransform) transformVariantParts(ctx serde.RuleC
 
 func (f *FieldEncryptionExecutorTransform) transformBytes(ctx serde.RuleContext,
 	b []byte) ([]byte, error) {
-	if b == nil {
-		// Empty bytes are encrypted too, so a reader always finds ciphertext.
+	if b == nil && ctx.RuleMode == schemaregistry.Write {
+		// Empty bytes are encrypted too; on read a nil part was never encrypted and passes.
 		b = []byte{}
 	}
 	result, err := f.ExecutorTransform.Transform(ctx, serde.TypeBytes, b)

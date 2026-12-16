@@ -654,6 +654,9 @@ func prefixVersion(version int, ciphertext []byte) ([]byte, error) {
 }
 
 func extractVersion(ciphertext []byte) (int, error) {
+	if len(ciphertext) < 5 {
+		return -1, fmt.Errorf("ciphertext too short to hold a version prefix")
+	}
 	if ciphertext[0] != serde.MagicByteV0 {
 		return -1, fmt.Errorf("unknown magic byte")
 	}
