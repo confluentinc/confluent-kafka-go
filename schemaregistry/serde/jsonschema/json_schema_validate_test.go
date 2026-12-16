@@ -809,7 +809,8 @@ func TestJSONEnumIsTypedAsEnumWithoutADeclaredType(t *testing.T) {
 		{`{"type":"string","enum":["a","b"]}`, serde.TypeEnum},
 		// Unaffected: a typeless node that is not an enumeration.
 		{`{"properties":{"a":{"type":"string"}}}`, serde.TypeRecord},
-		{`{}`, serde.TypeNull},
+		// An empty schema accepts any value
+		{`{}`, serde.TypeAny},
 		{`{"type":"string"}`, serde.TypeString},
 	}
 	for _, c := range cases {
