@@ -85,7 +85,8 @@ type ClientConfig struct {
 	MaxRetries int
 	// RetriesWaitMs specifies the maximum time to wait for the first retry.
 	RetriesWaitMs int
-	// RetriesMaxWaitMs specifies the maximum time to wait any retry.
+	// RetriesMaxWaitMs specifies the maximum time to wait any retry, including
+	// a longer wait requested by the server's Retry-After header.
 	RetriesMaxWaitMs int
 
 	// HTTP client
