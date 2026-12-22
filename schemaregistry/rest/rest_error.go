@@ -2,6 +2,7 @@ package rest
 
 import (
 	"fmt"
+	"time"
 )
 
 // Error represents a Schema Registry HTTP Error response
@@ -13,6 +14,9 @@ type Error struct {
 	// classified even when the body carries no error code (for example a 404
 	// produced by a proxy rather than by Schema Registry).
 	Status int `json:"-"`
+	// RetryAfter is the wait the response's Retry-After header requested, or
+	// zero if none. Like Status, it comes from the response, not the body.
+	RetryAfter time.Duration `json:"-"`
 }
 
 // Error implements the errors.Error interface
