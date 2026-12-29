@@ -18,6 +18,7 @@ package kafka
 
 import (
 	"fmt"
+	"math"
 	"testing"
 )
 
@@ -157,4 +158,56 @@ func TestConfigPluginPaths(t *testing.T) {
 			t.Fatalf("Failed to convert. Error: %s\n", err)
 		}
 	}
+}
+
+func TestConfigMapFloatValues(t *testing.T) {
+	tests := []struct {
+		name    string
+		value   ConfigValue
+		want    string
+		wantErr bool
+	}{
+		{name: "float64", value: 0.5, want: "0.5"},
+		{name: "float32", value: float32(0.5), want: "0.5"},
+		{name: "float32 precision", value: float32(0.1), want: "0.1"},
+		{name: "integer float64", value: 5.0, want: "5"},
+		{name: "negative float64", value: -1.25, want: "-1.25"},
+		{name: "negative float32", value: float32(-1.25), want: "-1.25"},
+		{name: "small float64", value: 0.0000001, want: "0.0000001"},
+		{name: "large float64", value: 1e21, want: "1000000000000000000000"},
+		{name: "NaN", value: math.NaN(), wantErr: true},
+		{name: "positive Inf", value: math.Inf(1), wantErr: true},
+		{name: "negative Inf", value: math.Inf(-1), wantErr: true},
+		{name: "float32 NaN", value: float32(math.NaN()), wantErr: true},
+		{name: "float32 Inf", value: float32(math.Inf(1)), wantErr: true},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, errstr := value2string(tc.value)
+			if tc.wantErr {
+				if errstr == "" {
+					t.Fatalf("value2string(%v) succeeded with %q, want error", tc.value, got)
+				}
+				if got != "" {
+					t.Fatalf("value2string(%v) = %q on error, want empty", tc.value, got)
+				}
+				return
+			}
+			if errstr != "" {
+				t.Fatalf("value2string(%v) failed: %s", tc.value, errstr)
+			}
+			if got != tc.want {
+				t.Fatalf("value2string(%v) = %q, want %q", tc.value, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestConfigMapFloatLingerMs(t *testing.T) {
+	p, err := NewProducer(&ConfigMap{"linger.ms": 0.5})
+	if err != nil {
+		t.Fatalf("NewProducer with float64 linger.ms failed: %s", err)
+	}
+	p.Close()
 }

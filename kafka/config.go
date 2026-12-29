@@ -19,7 +19,9 @@ package kafka
 import (
 	"fmt"
 	"go/types"
+	"math"
 	"reflect"
+	"strconv"
 	"strings"
 	"unsafe"
 )
@@ -32,7 +34,7 @@ import "C"
 
 // ConfigValue supports the following types:
 //
-//	bool, int, string, any type with the standard String() interface
+//	bool, int, float32, float64, string, any type with the standard String() interface
 type ConfigValue interface{}
 
 // ConfigMap is a map containing standard librdkafka configuration properties as documented in:
@@ -79,6 +81,13 @@ func (m ConfigMap) Set(kv string) error {
 	return m.SetKey(k, v)
 }
 
+func float2string(v float64, bitSize int) (string, string) {
+	if math.IsNaN(v) || math.IsInf(v, 0) {
+		return "", fmt.Sprintf("Invalid float value %v", v)
+	}
+	return strconv.FormatFloat(v, 'f', -1, bitSize), ""
+}
+
 func value2string(v ConfigValue) (ret string, errstr string) {
 
 	errstr = ""
@@ -91,6 +100,10 @@ func value2string(v ConfigValue) (ret string, errstr string) {
 		}
 	case int:
 		ret = fmt.Sprintf("%d", x)
+	case float32:
+		ret, errstr = float2string(float64(x), 32)
+	case float64:
+		ret, errstr = float2string(x, 64)
 	case string:
 		ret = x
 	case types.Slice:
@@ -127,7 +140,7 @@ type rdkAnyconf interface {
 func anyconfSet(anyconf rdkAnyconf, key string, val ConfigValue) (err error) {
 	value, errstr := value2string(val)
 	if errstr != "" {
-		return newErrorFromString(ErrInvalidArg, fmt.Sprintf("%s for key %s (expected string,bool,int,ConfigMap)", errstr, key))
+		return newErrorFromString(ErrInvalidArg, fmt.Sprintf("%s for key %s (expected string,bool,int,float32,float64,ConfigMap)", errstr, key))
 	}
 	cKey := C.CString(key)
 	defer C.free(unsafe.Pointer(cKey))
