@@ -1426,3 +1426,71 @@ func TestLatestCachesExpire(t *testing.T) {
 	t.Errorf("latest lookups did not expire: latest=%d metadata=%d requests, want more than 1 each",
 		atomic.LoadInt32(&latestHits), atomic.LoadInt32(&metadataHits))
 }
+
+func TestDeleteInvalidatesConcurrentVersionLookups(t *testing.T) {
+	for _, scope := range []string{"subject", "version"} {
+		t.Run(scope, func(t *testing.T) {
+			started := make(chan struct{})
+			resume := make(chan struct{})
+			var deleted int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodDelete {
+					close(started)
+					<-resume
+					atomic.StoreInt32(&deleted, 1)
+					if scope == "subject" {
+						_, _ = w.Write([]byte("[1]"))
+					} else {
+						_, _ = w.Write([]byte("1"))
+					}
+					return
+				}
+				if atomic.LoadInt32(&deleted) != 0 {
+					w.WriteHeader(http.StatusNotFound)
+					_, _ = w.Write([]byte(`{"error_code":40402,"message":"Version not found"}`))
+					return
+				}
+				_, _ = w.Write([]byte(`{"id":1,"subject":"orders","version":1,"schema":"\u0022string\u0022"}`))
+			}))
+			defer server.Close()
+			c, err := NewClient(NewConfig(server.URL))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer c.Close()
+
+			done := make(chan error, 1)
+			go func() {
+				var err error
+				if scope == "subject" {
+					_, err = c.DeleteSubject("orders", true)
+				} else {
+					_, err = c.DeleteSubjectVersion("orders", 1, true)
+				}
+				done <- err
+			}()
+
+			select {
+			case <-started:
+			case err := <-done:
+				t.Fatalf("delete returned before reaching server: %v", err)
+			}
+			for _, includeDeleted := range []bool{false, true} {
+				md, err := c.GetSchemaMetadataIncludeDeleted("orders", 1, includeDeleted)
+				if err != nil || md.ID != 1 {
+					t.Errorf("lookup during delete: id=%d, err=%v", md.ID, err)
+				}
+			}
+			close(resume)
+			if err := <-done; err != nil {
+				t.Fatal(err)
+			}
+			for _, includeDeleted := range []bool{false, true} {
+				_, err := c.GetSchemaMetadataIncludeDeleted("orders", 1, includeDeleted)
+				if err == nil || !strings.Contains(err.Error(), "Version not found") {
+					t.Errorf("after permanent delete (includeDeleted=%t): got %v, want version not found", includeDeleted, err)
+				}
+			}
+		})
+	}
+}

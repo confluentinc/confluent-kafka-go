@@ -915,7 +915,11 @@ func (c *client) invalidateLatestCaches(subject string) {
 // Deletes provided Subject from registry
 // Returns integer slice of versions removed by delete
 func (c *client) DeleteSubject(subject string, permanent bool) (deleted []int, err error) {
-	defer c.invalidateLatestCaches(subject) // after the DELETE, so a racing lookup cannot re-cache the old latest
+	// Invalidate after the DELETE so a racing lookup cannot re-cache stale data.
+	defer c.invalidateLatestCaches(subject)
+	var result []int
+	err = c.restService.HandleRequest(internal.NewRequest("DELETE", internal.SubjectsDelete, nil, url.PathEscape(subject), permanent), &result)
+
 	c.infoToSchemaCacheLock.Lock()
 	for keyValue := range c.infoToSchemaCache.ToMap() {
 		key := keyValue.(subjectJSON)
@@ -948,15 +952,17 @@ func (c *client) DeleteSubject(subject string, permanent bool) (deleted []int, e
 		}
 	}
 	c.idToSchemaInfoCacheLock.Unlock()
-	var result []int
-	err = c.restService.HandleRequest(internal.NewRequest("DELETE", internal.SubjectsDelete, nil, url.PathEscape(subject), permanent), &result)
 	return result, err
 }
 
 // DeleteSubjectVersion removes the version identified by delete from the subject's registration
 // Returns integer id for the deleted version
 func (c *client) DeleteSubjectVersion(subject string, version int, permanent bool) (deleted int, err error) {
-	defer c.invalidateLatestCaches(subject) // after the DELETE, so a racing lookup cannot re-cache the old latest
+	// Invalidate after the DELETE so a racing lookup cannot re-cache stale data.
+	defer c.invalidateLatestCaches(subject)
+	var result int
+	err = c.restService.HandleRequest(internal.NewRequest("DELETE", internal.VersionsDelete, nil, url.PathEscape(subject), version, permanent), &result)
+
 	c.schemaToVersionCacheLock.Lock()
 	for keyValue, value := range c.schemaToVersionCache.ToMap() {
 		key := keyValue.(subjectJSON)
@@ -992,9 +998,9 @@ func (c *client) DeleteSubjectVersion(subject string, version int, permanent boo
 		version: version,
 	}
 	c.versionToSchemaCache.Delete(cacheKey)
+	cacheKey.deleted = true
+	c.versionToSchemaCache.Delete(cacheKey)
 	c.versionToSchemaCacheLock.Unlock()
-	var result int
-	err = c.restService.HandleRequest(internal.NewRequest("DELETE", internal.VersionsDelete, nil, url.PathEscape(subject), version, permanent), &result)
 	return result, err
 
 }
