@@ -36,7 +36,8 @@ import (
 //    tmphdr.size == 0:  value is considered empty (ignored)
 //    tmphdr.size > 0:   value is considered non-empty
 //
-// WARNING: The header keys and values will be freed by this function.
+// The tmphdrs array and the header keys and values live in a single
+// allocation owned by the caller, which frees it after do_produce() returns.
 void tmphdrs_to_chdrs (tmphdr_t *tmphdrs, size_t tmphdrsCnt,
                        rd_kafka_headers_t **chdrs) {
    size_t i;
@@ -49,20 +50,12 @@ void tmphdrs_to_chdrs (tmphdr_t *tmphdrs, size_t tmphdrsCnt,
                           tmphdrs[i].size == -1 ? NULL :
                           (tmphdrs[i].size == 0 ? "" : tmphdrs[i].val),
                           tmphdrs[i].size == -1 ? 0 : tmphdrs[i].size);
-      if (tmphdrs[i].size > 0)
-         free((void *)tmphdrs[i].val);
-      free((void *)tmphdrs[i].key);
    }
 }
 
 #else
 void free_tmphdrs (tmphdr_t *tmphdrs, size_t tmphdrsCnt) {
-   size_t i;
-   for (i = 0 ; i < tmphdrsCnt ; i++) {
-      if (tmphdrs[i].size > 0)
-         free((void *)tmphdrs[i].val);
-      free((void *)tmphdrs[i].key);
-   }
+   // Single allocation owned by the caller, freed there.
 }
 #endif
 
@@ -191,6 +184,54 @@ func (p *Producer) ClusterID(ctx context.Context) (clusterID string, err error) 
 	return p.handle.getClusterID(ctx, p.verifyClient)
 }
 
+var dummyTmphdr C.tmphdr_t
+
+// headersToTmphdrs converts Go headers to a C tmphdr array in a single
+// C allocation: the array first, then each NUL-terminated key and each
+// value back to back. The returned block must be freed by the caller
+// after do_produce() returns. With no headers it returns a pointer to a
+// zero tmphdr and a nil block, so the caller can pass it unconditionally.
+func headersToTmphdrs(headers []Header) (*C.tmphdr_t, unsafe.Pointer) {
+	if len(headers) == 0 {
+		return &dummyTmphdr, nil
+	}
+
+	size := len(headers) * int(unsafe.Sizeof(C.tmphdr_t{}))
+	for _, hdr := range headers {
+		size += len(hdr.Key) + 1
+		if len(hdr.Value) > 0 {
+			size += len(hdr.Value)
+		}
+	}
+
+	block := C.malloc(C.size_t(size))
+	tmphdrs := (*[1 << 30]C.tmphdr_t)(block)[:len(headers):len(headers)]
+	rest := (*[1 << 30]byte)(unsafe.Pointer(uintptr(block) + uintptr(len(headers))*unsafe.Sizeof(C.tmphdr_t{})))
+
+	off := 0
+	for n, hdr := range headers {
+		copy(rest[off:], hdr.Key)
+		tmphdrs[n].key = (*C.char)(unsafe.Pointer(&rest[off]))
+		off += len(hdr.Key)
+		rest[off] = 0
+		off++
+
+		switch {
+		case hdr.Value == nil:
+			tmphdrs[n].size = C.ssize_t(-1)
+		case len(hdr.Value) == 0:
+			tmphdrs[n].size = 0
+		default:
+			copy(rest[off:], hdr.Value)
+			tmphdrs[n].val = unsafe.Pointer(&rest[off])
+			tmphdrs[n].size = C.ssize_t(len(hdr.Value))
+			off += len(hdr.Value)
+		}
+	}
+
+	return &tmphdrs[0], block
+}
+
 func (p *Producer) produce(msg *Message, msgFlags int, deliveryChan chan Event) error {
 	if msg == nil || msg.TopicPartition.Topic == nil || len(*msg.TopicPartition.Topic) == 0 {
 		return newErrorFromString(ErrInvalidArg, "")
@@ -264,37 +305,13 @@ func (p *Producer) produce(msg *Message, msgFlags int, deliveryChan chan Event) 
 		timestamp = msg.Timestamp.UnixNano() / 1000000
 	}
 
-	// Convert headers to C-friendly tmphdrs
-	var tmphdrs []C.tmphdr_t
+	// Convert headers to C-friendly tmphdrs in a single C allocation
+	// holding the tmphdr array followed by every key and value, instead
+	// of one C.CString and one C.CBytes allocation per header.
+	// rd_kafka_header_add() copies keys and values, so the block can be
+	// freed as soon as do_produce() returns.
+	tmphdrs, tmphdrsBlock := headersToTmphdrs(msg.Headers)
 	tmphdrsCnt := len(msg.Headers)
-
-	if tmphdrsCnt > 0 {
-		tmphdrs = make([]C.tmphdr_t, tmphdrsCnt)
-
-		for n, hdr := range msg.Headers {
-			// Make a copy of the key
-			// to avoid runtime panic with
-			// foreign Go pointers in cgo.
-			tmphdrs[n].key = C.CString(hdr.Key)
-			if hdr.Value != nil {
-				tmphdrs[n].size = C.ssize_t(len(hdr.Value))
-				if tmphdrs[n].size > 0 {
-					// Make a copy of the value
-					// to avoid runtime panic with
-					// foreign Go pointers in cgo.
-					tmphdrs[n].val = C.CBytes(hdr.Value)
-				}
-			} else {
-				// null value
-				tmphdrs[n].size = C.ssize_t(-1)
-			}
-		}
-	} else {
-		// no headers, need a dummy tmphdrs of size 1 to avoid index
-		// out of bounds panic in do_produce() call below.
-		// tmphdrsCnt will be 0.
-		tmphdrs = []C.tmphdr_t{{nil, nil, 0}}
-	}
 
 	cErr := C.do_produce(p.handle.rk, crkt,
 		C.int32_t(msg.TopicPartition.Partition),
@@ -302,8 +319,11 @@ func (p *Producer) produce(msg *Message, msgFlags int, deliveryChan chan Event) 
 		valIsNull, unsafe.Pointer(&valp[0]), C.size_t(valLen),
 		keyIsNull, unsafe.Pointer(&keyp[0]), C.size_t(keyLen),
 		C.int64_t(timestamp),
-		(*C.tmphdr_t)(unsafe.Pointer(&tmphdrs[0])), C.size_t(tmphdrsCnt),
+		tmphdrs, C.size_t(tmphdrsCnt),
 		(C.uintptr_t)(cgoid))
+	if tmphdrsBlock != nil {
+		C.free(tmphdrsBlock)
+	}
 	if cErr != C.RD_KAFKA_RESP_ERR_NO_ERROR {
 		if cgoid != 0 {
 			p.handle.cgoGet(cgoid)
