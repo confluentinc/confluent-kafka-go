@@ -561,6 +561,7 @@ func (rs *RestService) HandleRequest(request *API, response interface{}) error {
 		}
 	}
 	failure.Status = resp.StatusCode
+	failure.RetryAfter = retryAfterFrom(resp.Header)
 
 	return &failure
 }
@@ -670,7 +671,7 @@ func (rs *RestService) HandleHTTPRequest(url *url.URL, request *API) (*http.Resp
 		// are leaked across attempts.
 		io.Copy(io.Discard, resp.Body)
 		resp.Body.Close()
-		time.Sleep(fullJitter(i, rs.ceilingRetries, rs.retriesMaxWaitMs, rs.retriesWaitMs))
+		time.Sleep(retryDelay(i, rs.ceilingRetries, rs.retriesMaxWaitMs, rs.retriesWaitMs, retryAfterFrom(resp.Header)))
 	}
 	return nil, fmt.Errorf("failed to send request after %d retries", rs.maxRetries)
 }
