@@ -1771,8 +1771,10 @@ func (a *AdminClient) CreateTopics(ctx context.Context, topics []TopicSpecificat
 			}
 		}
 
+		cTopic := C.CString(topic.Topic)
+		defer C.free(unsafe.Pointer(cTopic))
 		cTopics[i] = C.rd_kafka_NewTopic_new(
-			C.CString(topic.Topic),
+			cTopic,
 			C.int(topic.NumPartitions),
 			cReplicationFactor,
 			cErrstr, cErrstrSize)
@@ -1799,9 +1801,13 @@ func (a *AdminClient) CreateTopics(ctx context.Context, topics []TopicSpecificat
 		}
 
 		for key, value := range topic.Config {
+			cKey := C.CString(key)
+			defer C.free(unsafe.Pointer(cKey))
+			cValue := C.CString(value)
+			defer C.free(unsafe.Pointer(cValue))
 			cErr := C.rd_kafka_NewTopic_set_config(
 				cTopics[i],
-				C.CString(key), C.CString(value))
+				cKey, cValue)
 			if cErr != 0 {
 				return nil, newCErrorFromString(cErr,
 					fmt.Sprintf("Failed to set config %s=%s for topic %s", key, value, topic.Topic))
@@ -1871,7 +1877,9 @@ func (a *AdminClient) DeleteTopics(ctx context.Context, topics []string, options
 
 	// Convert Go DeleteTopics to C DeleteTopics
 	for i, topic := range topics {
-		cTopics[i] = C.rd_kafka_DeleteTopic_new(C.CString(topic))
+		cTopic := C.CString(topic)
+		defer C.free(unsafe.Pointer(cTopic))
+		cTopics[i] = C.rd_kafka_DeleteTopic_new(cTopic)
 		if cTopics[i] == nil {
 			return nil, newErrorFromString(ErrInvalidArg,
 				fmt.Sprintf("Invalid arguments for topic %s", topic))
@@ -1934,7 +1942,9 @@ func (a *AdminClient) CreatePartitions(ctx context.Context, partitions []Partiti
 
 	// Convert Go PartitionsSpecification to C NewPartitions
 	for i, part := range partitions {
-		cParts[i] = C.rd_kafka_NewPartitions_new(C.CString(part.Topic), C.size_t(part.IncreaseTo), cErrstr, cErrstrSize)
+		cTopic := C.CString(part.Topic)
+		defer C.free(unsafe.Pointer(cTopic))
+		cParts[i] = C.rd_kafka_NewPartitions_new(cTopic, C.size_t(part.IncreaseTo), cErrstr, cErrstrSize)
 		if cParts[i] == nil {
 			return nil, newErrorFromString(ErrInvalidArg,
 				fmt.Sprintf("Topic %s: %s", part.Topic, C.GoString(cErrstr)))
@@ -2030,8 +2040,10 @@ func (a *AdminClient) AlterConfigs(ctx context.Context, resources []ConfigResour
 
 	// Convert Go ConfigResources to C ConfigResources
 	for i, res := range resources {
+		cName := C.CString(res.Name)
+		defer C.free(unsafe.Pointer(cName))
 		cRes[i] = C.rd_kafka_ConfigResource_new(
-			C.rd_kafka_ResourceType_t(res.Type), C.CString(res.Name))
+			C.rd_kafka_ResourceType_t(res.Type), cName)
 		if cRes[i] == nil {
 			return nil, newErrorFromString(ErrInvalidArg,
 				fmt.Sprintf("Invalid arguments for resource %v", res))
@@ -2043,8 +2055,12 @@ func (a *AdminClient) AlterConfigs(ctx context.Context, resources []ConfigResour
 			var cErr C.rd_kafka_resp_err_t
 			switch entry.Operation {
 			case AlterOperationSet:
+				cName := C.CString(entry.Name)
+				defer C.free(unsafe.Pointer(cName))
+				cValue := C.CString(entry.Value)
+				defer C.free(unsafe.Pointer(cValue))
 				cErr = C.rd_kafka_ConfigResource_set_config(
-					cRes[i], C.CString(entry.Name), C.CString(entry.Value))
+					cRes[i], cName, cValue)
 			default:
 				panic(fmt.Sprintf("Invalid ConfigEntry.Operation: %v", entry.Operation))
 			}
@@ -2239,8 +2255,10 @@ func (a *AdminClient) DescribeConfigs(ctx context.Context, resources []ConfigRes
 
 	// Convert Go ConfigResources to C ConfigResources
 	for i, res := range resources {
+		cName := C.CString(res.Name)
+		defer C.free(unsafe.Pointer(cName))
 		cRes[i] = C.rd_kafka_ConfigResource_new(
-			C.rd_kafka_ResourceType_t(res.Type), C.CString(res.Name))
+			C.rd_kafka_ResourceType_t(res.Type), cName)
 		if cRes[i] == nil {
 			return nil, newErrorFromString(ErrInvalidArg,
 				fmt.Sprintf("Invalid arguments for resource %v", res))
