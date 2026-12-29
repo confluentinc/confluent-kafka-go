@@ -18,6 +18,7 @@ package internal
 
 import (
 	"crypto/tls"
+	"encoding/json"
 	"errors"
 	"io"
 	"math"
@@ -789,6 +790,101 @@ func TestHandleRequest_ErrorWithoutErrorBodyPreservesStatus(t *testing.T) {
 	}
 	if !restErr.HasStatus(http.StatusNotFound) {
 		t.Error("Expected HasStatus(404) to be true")
+	}
+}
+
+// TestHandleRequest_ErrorWithoutErrorBodyIncludesBody verifies that when an
+// error response is not in the Schema Registry format, its body is kept in the
+// error message, since it usually holds the real cause (for example a proxy's
+// explanation of why it rejected the request).
+func TestHandleRequest_ErrorWithoutErrorBodyIncludesBody(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/plain")
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		w.Write([]byte("blocked by gateway policy"))
+	}))
+	defer server.Close()
+
+	rs, err := NewRestService(&ClientConfig{SchemaRegistryURL: server.URL})
+	if err != nil {
+		t.Fatalf("Failed to create RestService: %v", err)
+	}
+
+	var response interface{}
+	err = rs.HandleRequest(NewRequest("GET", "/subjects", nil), &response)
+
+	var restErr *rest.Error
+	if !errors.As(err, &restErr) {
+		t.Fatalf("Expected a *rest.Error, got %v", err)
+	}
+	if !strings.Contains(restErr.Message, "405 Method Not Allowed") {
+		t.Errorf("Expected the message to include the status, got %q", restErr.Message)
+	}
+	if !strings.Contains(restErr.Message, "blocked by gateway policy") {
+		t.Errorf("Expected the message to include the response body, got %q", restErr.Message)
+	}
+}
+
+// TestHandleRequest_SuccessWithNonJSONBodyIncludesStatusAndBody verifies that
+// a successful status with a body that is not JSON (for example a proxy's login
+// page) reports the status and body, not only the JSON decoding failure.
+func TestHandleRequest_SuccessWithNonJSONBodyIncludesStatusAndBody(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		w.WriteHeader(http.StatusOK)
+		w.Write([]byte("<html>sign in</html>"))
+	}))
+	defer server.Close()
+
+	rs, err := NewRestService(&ClientConfig{SchemaRegistryURL: server.URL})
+	if err != nil {
+		t.Fatalf("Failed to create RestService: %v", err)
+	}
+
+	var response interface{}
+	err = rs.HandleRequest(NewRequest("GET", "/subjects", nil), &response)
+	if err == nil {
+		t.Fatal("Expected an error for a non-JSON body, got nil")
+	}
+	if !strings.Contains(err.Error(), "200 OK") {
+		t.Errorf("Expected the error to include the status, got %q", err.Error())
+	}
+	if !strings.Contains(err.Error(), "<html>sign in</html>") {
+		t.Errorf("Expected the error to include the response body, got %q", err.Error())
+	}
+	var syntaxErr *json.SyntaxError
+	if !errors.As(err, &syntaxErr) {
+		t.Errorf("Expected the error to wrap the JSON decoding failure, got %v", err)
+	}
+}
+
+// TestHandleRequest_NonJSONBodyIsTruncated verifies that a large non-JSON body
+// is cut short in the error message.
+func TestHandleRequest_NonJSONBodyIsTruncated(t *testing.T) {
+	body := strings.Repeat("x", 10*maxErrorBodyLength)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadGateway)
+		w.Write([]byte(body))
+	}))
+	defer server.Close()
+
+	rs, err := NewRestService(&ClientConfig{SchemaRegistryURL: server.URL})
+	if err != nil {
+		t.Fatalf("Failed to create RestService: %v", err)
+	}
+
+	var response interface{}
+	err = rs.HandleRequest(NewRequest("GET", "/subjects", nil), &response)
+
+	var restErr *rest.Error
+	if !errors.As(err, &restErr) {
+		t.Fatalf("Expected a *rest.Error, got %v", err)
+	}
+	if !strings.Contains(restErr.Message, strings.Repeat("x", maxErrorBodyLength)) {
+		t.Errorf("Expected the message to include the start of the body, got %q", restErr.Message)
+	}
+	if strings.Contains(restErr.Message, strings.Repeat("x", maxErrorBodyLength+1)) {
+		t.Errorf("Expected the body to be truncated to %d bytes, got %d bytes of message", maxErrorBodyLength, len(restErr.Message))
 	}
 }
 
