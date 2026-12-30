@@ -17,6 +17,8 @@
 package serde
 
 import (
+	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/confluentinc/confluent-kafka-go/v2/schemaregistry"
@@ -148,5 +150,109 @@ func TestReadMessageIndexes(t *testing.T) {
 	_, _, err = readMessageIndexes([]byte{})
 	if err == nil || err.Error() != "message indexes are absent or malformed" {
 		t.Errorf("empty payload: expected error 'message indexes are absent or malformed', got %v", err)
+	}
+}
+
+func TestSchemaCacheKey(t *testing.T) {
+	base := schemaregistry.SchemaInfo{Schema: `{"type":"string"}`, SchemaType: "AVRO"}
+
+	// No references, metadata or rule set: key is type and text only, and
+	// stable across calls.
+	if got, want := SchemaCacheKey(base), "text:AVRO:"+base.Schema; got != want {
+		t.Errorf("text key: got %q, want %q", got, want)
+	}
+	first := SchemaCacheKey(base)
+	if first != SchemaCacheKey(base) {
+		t.Error("text key is not stable")
+	}
+
+	// Schema type is part of the identity, and cannot bleed into the text.
+	otherType := base
+	otherType.SchemaType = "JSON"
+	if SchemaCacheKey(base) == SchemaCacheKey(otherType) {
+		t.Error("different schema types share a key")
+	}
+	bleed := schemaregistry.SchemaInfo{Schema: "AVRO:" + base.Schema, SchemaType: ""}
+	if SchemaCacheKey(base) == SchemaCacheKey(bleed) {
+		t.Error("schema type bled into schema text")
+	}
+
+	// References, metadata and rule sets keep the full identity: same text,
+	// different context, different key.
+	withRef := base
+	withRef.References = []schemaregistry.Reference{{Name: "ref", Subject: "ref-subject", Version: 1}}
+	otherRef := base
+	otherRef.References = []schemaregistry.Reference{{Name: "ref", Subject: "ref-subject", Version: 2}}
+	withMetadata := base
+	withMetadata.Metadata = &schemaregistry.Metadata{Properties: map[string]string{"k": "v"}}
+	emptyMetadata := base
+	emptyMetadata.Metadata = &schemaregistry.Metadata{}
+	withRules := base
+	withRules.RuleSet = &schemaregistry.RuleSet{DomainRules: []schemaregistry.Rule{{Name: "rule"}}}
+	emptyRules := base
+	emptyRules.RuleSet = &schemaregistry.RuleSet{}
+
+	seen := map[string]string{SchemaCacheKey(base): "base"}
+	for name, info := range map[string]schemaregistry.SchemaInfo{
+		"reference v1":   withRef,
+		"reference v2":   otherRef,
+		"metadata":       withMetadata,
+		"empty metadata": emptyMetadata,
+		"rules":          withRules,
+		"empty rules":    emptyRules,
+	} {
+		key := SchemaCacheKey(info)
+		if !strings.HasPrefix(key, "full:") {
+			t.Errorf("%s: key %q is not a full key", name, key)
+		}
+		if prev, ok := seen[key]; ok {
+			t.Errorf("%s: key collides with %s", name, prev)
+		}
+		seen[key] = name
+	}
+
+	// Non-standard schema types use the length-prefixed form, which stays
+	// injective for digit-leading and colon-bearing types.
+	custom := schemaregistry.SchemaInfo{Schema: "C", SchemaType: "A:B"}
+	customBleed := schemaregistry.SchemaInfo{Schema: "B:C", SchemaType: "A"}
+	digitType := schemaregistry.SchemaInfo{Schema: base.Schema, SchemaType: "4AVRO"}
+	for name, pair := range map[string][2]schemaregistry.SchemaInfo{
+		"colon type bleed": {custom, customBleed},
+		"digit type":       {digitType, base},
+	} {
+		if SchemaCacheKey(pair[0]) == SchemaCacheKey(pair[1]) {
+			t.Errorf("%s: keys collide", name)
+		}
+	}
+
+	// Empty non-nil references are the same identity as no references.
+	emptyRefs := base
+	emptyRefs.References = []schemaregistry.Reference{}
+	if SchemaCacheKey(emptyRefs) != SchemaCacheKey(base) {
+		t.Error("empty references should key like no references")
+	}
+
+	// A text key cannot collide with a full key, even when the schema text
+	// is crafted to look like one.
+	crafted := schemaregistry.SchemaInfo{Schema: SchemaCacheKey(withRef), SchemaType: "AVRO"}
+	if SchemaCacheKey(crafted) == SchemaCacheKey(withRef) {
+		t.Error("crafted schema text collides with a full key")
+	}
+}
+
+var schemaCacheKeySink string
+
+func BenchmarkSchemaCacheKey(b *testing.B) {
+	for _, size := range []int{207, 2048, 20480} {
+		schema := schemaregistry.SchemaInfo{
+			Schema:     strings.Repeat("x", size),
+			SchemaType: "AVRO",
+		}
+		b.Run(strconv.Itoa(size), func(b *testing.B) {
+			b.ReportAllocs()
+			for i := 0; i < b.N; i++ {
+				schemaCacheKeySink = SchemaCacheKey(schema)
+			}
+		})
 	}
 }
