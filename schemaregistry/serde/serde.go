@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"log"
 	"reflect"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -1547,19 +1548,48 @@ func (s *BaseDeserializer) GetReaderSchema(subject string) (*schemaregistry.Sche
 
 // SchemaCacheKey returns a key identifying schema in a parsed-schema cache.
 //
-// The whole schema, not just its text. Parsing resolves the schema's references
-// and inlines what they contain, so two schemas whose text is identical but
-// whose references point at different subjects or versions parse to different
-// things - and inline validation rules can come entirely from a referenced
-// schema. Keying on the text alone would hand the second schema the first one's
-// resolution. Falls back to the text if the schema cannot be marshaled, which
-// is no worse than the text-only key it replaces.
+// Parsing resolves the schema's references and inlines what they contain, so
+// two schemas whose text is identical but whose references point at different
+// subjects or versions parse to different things, and inline validation rules
+// can come entirely from a referenced schema. Keying on the text alone would
+// hand the second schema the first one's resolution.
+//
+// When there are no references, metadata or rule set, the schema type and
+// text are the whole identity, so the key is built from those directly
+// instead of JSON-marshaling the schema on every serde call. Otherwise the
+// whole schema is marshaled, as before. The key forms are tagged so a text
+// key can never collide with a marshaled key, and the type encoding cannot
+// bleed into the text. If the schema cannot be marshaled, the fallback key
+// is tagged separately so it cannot collide with a plain schema's text key.
 func SchemaCacheKey(schema schemaregistry.SchemaInfo) string {
+	if len(schema.References) == 0 && schema.Metadata == nil && schema.RuleSet == nil {
+		return schemaTextCacheKey(schema)
+	}
 	key, err := schema.MarshalJSON()
 	if err != nil {
-		return schema.Schema
+		return "fallback:" + schemaTextCacheKey(schema)
 	}
-	return string(key)
+	return "full:" + string(key)
+}
+
+// schemaTextCacheKey builds the key for a schema whose type and text are
+// its whole identity. The common schema types get a fixed tag; any other
+// type is length-prefixed, which cannot collide with a fixed tag because
+// the length starts with a digit and the fixed tags start with a letter or
+// a colon.
+func schemaTextCacheKey(schema schemaregistry.SchemaInfo) string {
+	switch schema.SchemaType {
+	case "AVRO":
+		return "text:AVRO:" + schema.Schema
+	case "JSON":
+		return "text:JSON:" + schema.Schema
+	case "PROTOBUF":
+		return "text:PROTOBUF:" + schema.Schema
+	case "":
+		return "text::" + schema.Schema
+	default:
+		return "text:" + strconv.Itoa(len(schema.SchemaType)) + ":" + schema.SchemaType + ":" + schema.Schema
+	}
 }
 
 // ResolveReferences resolves schema references
