@@ -12,6 +12,16 @@
   x/crypto/openpgp (#1662).
 * Bump go.opentelemetry.io/otel to v1.47.0 to fix: GO-2026-6975 in
   otel/baggage (#1662).
+* Raise the `go` directive from 1.26.10 to 1.26.12 so that applications are
+  built with a Go toolchain that fixes these standard library issues:
+  GO-2026-6859 (CVE-2026-97054), GO-2026-7037 (CVE-2026-97048), GO-2026-7039
+  (CVE-2026-97049), GO-2026-7049 (CVE-2026-97053), GO-2026-7051
+  (CVE-2026-97044) and GO-2026-7052 (CVE-2026-97047). Users with
+  `GOTOOLCHAIN=local` must upgrade to Go 1.26.12 or later.
+
+  **Caution:** Go 1.27.0 to 1.27.4 are also affected, but they satisfy the
+  `go 1.26.12` directive, so they are *not* upgraded automatically.
+  Applications built with Go 1.27 must use Go 1.27.5 or later.
 
 
 ## v2.16.1

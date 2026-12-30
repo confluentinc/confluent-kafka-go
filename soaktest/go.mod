@@ -1,12 +1,12 @@
 module github.com/confluentinc/confluent-kafka-go/soaktest/v2
 
-go 1.26.10
+go 1.26.12
 
 replace github.com/confluentinc/confluent-kafka-go/v2 => ../
 
 require (
 	github.com/DataDog/datadog-go v4.8.3+incompatible
-	github.com/confluentinc/confluent-kafka-go/v2 v2.16.1
+	github.com/confluentinc/confluent-kafka-go/v2 v2.17.0-RC2
 	github.com/shirou/gopsutil v3.21.11+incompatible
 )
 

@@ -167,7 +167,7 @@ typedef SSIZE_T ssize_t;
  * @remark This value should only be used during compile time,
  *         for runtime checks of version use rd_kafka_version()
  */
-#define RD_KAFKA_VERSION 0x021000ff
+#define RD_KAFKA_VERSION 0x021100ff
 
 /**
  * @brief Returns the librdkafka version as integer.
@@ -8609,6 +8609,12 @@ rd_kafka_NewTopic_set_replica_assignment(rd_kafka_NewTopic_t *new_topic,
  * @remark The name and value are not validated by the client, the validation
  *         takes place on the broker.
  *
+ * @remark On Confluent Platform and Confluent Cloud, the topic configs
+ *         \c confluent.value.association and \c confluent.key.association
+ *         can be set here to associate the topic's value and/or key with a
+ *         Schema Registry subject at creation time. Apache Kafka doesn't
+ *         recognize these configs.
+ *
  * @returns RD_KAFKA_RESP_ERR_NO_ERROR on success, or an error code
  *          if the arguments were invalid.
  *
@@ -9231,6 +9237,13 @@ rd_kafka_AlterConfigs_result_resources(
  *
  * @remark Requires broker version >=2.3.0
  *
+ * @remark On Confluent Platform and Confluent Cloud, a topic's Schema
+ *         Registry subject association can be set or updated with a SET
+ *         operation on \c confluent.value.association or
+ *         \c confluent.key.association, and removed with a DELETE
+ *         operation on the same config. Apache Kafka doesn't recognize
+ *         these configs.
+ *
  * @remark Multiple resources and resource types may be set, but at most one
  *         resource of type \c RD_KAFKA_RESOURCE_BROKER is allowed per call
  *         since these resource requests must be sent to the broker specified
@@ -9298,6 +9311,12 @@ rd_kafka_IncrementalAlterConfigs_result_resources(
  *
  * Synonym configuration entries are returned if the broker supports
  * it (broker version >= 1.1.0). See rd_kafka_ConfigEntry_synonyms().
+ *
+ * @remark On Confluent Platform and Confluent Cloud, the result for a topic
+ *         with a Schema Registry subject association includes
+ *         \c confluent.value.association and/or
+ *         \c confluent.key.association entries. Apache Kafka doesn't
+ *         recognize these configs.
  *
  * @remark Requires broker version >=0.11.0.0
  *
@@ -9529,7 +9548,7 @@ const rd_kafka_TopicPartitionInfo_t **rd_kafka_TopicDescription_partitions(
  * @return The partition id.
  */
 RD_EXPORT
-const int rd_kafka_TopicPartitionInfo_partition(
+int rd_kafka_TopicPartitionInfo_partition(
     const rd_kafka_TopicPartitionInfo_t *partition);
 
 
