@@ -1,6 +1,6 @@
 module github.com/confluentinc/confluent-kafka-go/kafkatest/v2
 
-go 1.26.10
+go 1.26.12
 
 replace github.com/confluentinc/confluent-kafka-go/v2 => ../
 
