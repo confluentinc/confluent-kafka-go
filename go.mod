@@ -1,6 +1,6 @@
 module github.com/confluentinc/confluent-kafka-go/v2
 
-go 1.26.10
+go 1.26.12
 
 require (
 	cel.dev/cel-go v0.32.0

@@ -1,12 +1,12 @@
 module github.com/confluentinc/confluent-kafka-go/examples/v2
 
-go 1.26.10
+go 1.26.12
 
 replace github.com/confluentinc/confluent-kafka-go/v2 => ../
 
 require (
 	github.com/alecthomas/kingpin v2.2.6+incompatible
-	github.com/confluentinc/confluent-kafka-go/v2 v2.16.1
+	github.com/confluentinc/confluent-kafka-go/v2 v2.17.0-RC2
 	github.com/gdamore/tcell v1.4.0
 	google.golang.org/protobuf v1.36.11
 )
