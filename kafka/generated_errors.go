@@ -1,7 +1,7 @@
 package kafka
 
-// Copyright 2016-2026 Confluent Inc.
-// AUTOMATICALLY GENERATED ON 2026-12-30 15:54:36.600062 +0530 IST m=+0.000154668 USING librdkafka 2.17.0-RC2
+// Copyright 2016-2027 Confluent Inc.
+// AUTOMATICALLY GENERATED ON 2027-01-01 01:22:06.819833 +0530 IST m=+0.000170209 USING librdkafka 2.17.0-RC3
 
 /*
 #include "select_rdkafka.h"
